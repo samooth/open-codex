@@ -68,6 +68,124 @@ import type { PluginManager } from "./plugin-manager.js";
 
 import { McpManager } from "./mcp-manager.js";
 
+
+/**
+ * Remove `<think>`/`<thinking>` blocks (closed or unclosed) from `text`,
+ * returning the remaining display text and the extracted inner thoughts.
+ */
+export function extractThinkBlocks(text: string): {
+  display: string;
+  thoughts: Array<string>;
+} {
+  const thoughts: Array<string> = [];
+  let display = text;
+  const closed = /<think(?:ing)?(?:\s[^>]*)?>([\s\S]*?)<\/think(?:ing)?>/gim;
+  display = display.replace(closed, (_m, inner: string) => {
+    if (inner && inner.trim()) {thoughts.push(inner.trim());}
+    return "";
+  });
+  // Unclosed trailing block (streaming): capture rest as thought, drop it.
+  const open = display.match(/<think(?:ing)?(?:\s[^>]*)?>([\s\S]*)$/im);
+  if (open) {
+    if (open[1] && open[1].trim()) {thoughts.push(open[1].trim());}
+    display = display.slice(0, open.index ?? display.length);
+  }
+  display = display.replace(/<\/think(?:ing)?>/gim, "");
+  return { display: display.trim(), thoughts };
+}
+
+
+/** Rough ~4-chars/token estimate for a message list (no tokenizer). */
+export function estimateHistoryTokens(
+  items: Array<ChatCompletionMessageParam>,
+): number {
+  let total = 0;
+  for (const m of items) {
+    if (typeof m.content === "string") {total += Math.ceil(m.content.length / 4);}
+    else if (Array.isArray(m.content)) {
+      for (const part of m.content) {
+        if (part && typeof part === "object" && "text" in part && typeof (part as any).text === "string") {
+          total += Math.ceil((part as any).text.length / 4);
+        } else if (part && typeof part === "object" && "type" in part) {
+          total += 8; // non-text part rough overhead
+        }
+      }
+    }
+    const calls = (m as any).tool_calls;
+    if (Array.isArray(calls)) {
+      for (const tc of calls) {
+        total += Math.ceil(String(tc?.function?.name ?? "").length / 4);
+        total += Math.ceil(String(tc?.function?.arguments ?? "").length / 4);
+      }
+    }
+    total += 4; // per-message overhead
+  }
+  return total;
+}
+
+
+/**
+ * Compact a conversation: keep all system messages, trim others to the last
+ * `keep`, and (optionally) replace trimmed history with an LLM summary.
+ * Returns a new message list; does not mutate `items`.
+ */
+export async function compactItems(
+  config: AppConfig,
+  items: Array<ChatCompletionMessageParam>,
+  keep = 20,
+  useSummary = true,
+): Promise<Array<ChatCompletionMessageParam>> {
+  const systemItems = items.filter((i) => i.role === "system");
+  const otherItems = items.filter((i) => i.role !== "system");
+  const n = Math.max(1, keep);
+  const trimmed = otherItems.slice(-n);
+  if (!useSummary) {return [...systemItems, ...trimmed];}
+  const summary = await summarizeForCompaction(config, items);
+  if (!summary) {return [...systemItems, ...trimmed];}
+  return [
+    ...systemItems,
+    { role: "assistant", content: `Conversation summary:\n${summary}` },
+  ];
+}
+
+async function summarizeForCompaction(
+  config: AppConfig,
+  items: Array<ChatCompletionMessageParam>,
+): Promise<string | null> {
+  try {
+    if (!config.apiKey && config.provider !== "ollama") {return null;}
+    const client = new OpenAI({
+      apiKey: config.apiKey || "none",
+      baseURL: config.baseURL,
+    });
+    const transcript = items
+      .map((m) => {
+        const text = typeof m.content === "string"
+          ? m.content
+          : Array.isArray(m.content)
+            ? m.content
+                .map((p: any) => (p && typeof p === "object" && "text" in p ? String(p.text ?? "") : ""))
+                .filter(Boolean)
+                .join("\n")
+            : "";
+        return `[${m.role}] ${text}`;
+      })
+      .join("\n")
+      .slice(0, 12_000);
+    const completion = await client.chat.completions.create({
+      model: config.model,
+      max_tokens: 400,
+      messages: [
+        { role: "system", content: "Summarize the conversation concisely, preserving key decisions, files changed, and pending tasks." },
+        { role: "user", content: transcript },
+      ],
+    });
+    return completion.choices?.[0]?.message?.content?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 export class AgentLoop {
   private model: string;
   private instructions?: string;
@@ -365,7 +483,35 @@ export class AgentLoop {
       }
     }
 
+    // 3. Token-budget truncation (realistic ~4 chars/token estimate; the
+    // provider still authoritatively reports usage separately). Drop oldest
+    // history first, keep system input + recent messages.
+    const tokenBudget = this.contextTokenBudget();
+    if (tokenBudget && tokenBudget > 0) {
+      while (
+        newPrevItems.length > 0 &&
+        estimateHistoryTokens([...input, ...newPrevItems]) > tokenBudget
+      ) {
+        newPrevItems.shift();
+        while (newPrevItems.length > 0 && newPrevItems[0]?.role === "tool") {
+          newPrevItems.shift();
+        }
+      }
+    }
+
     return { input, prevItems: newPrevItems };
+  }
+
+  private contextTokenBudget(): number | undefined {
+    // `contextSize` is a *token* window (CLI `--context-size <tokens>`); reserve
+    // headroom for the model's output. Fall back to message-count if unset.
+    const size = this.config.contextSize;
+    if (!size || size <= 0) {return undefined;}
+    // If `contextSize` is small it was likely intended as message count; only
+    // apply token budgeting for clearly-token-sized values.
+    if (size < 512) {return undefined;}
+    const reserve = this.config.maxTokens ?? 8192;
+    return Math.max(1024, size - reserve);
   }
 
   public sessionId: string;
@@ -673,7 +819,10 @@ export class AgentLoop {
         for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
           try {
             let reasoning: ReasoningEffort | undefined;
-            if (
+            if (this.config.reasoningEffort) {
+              // Explicit user override always wins.
+              reasoning = this.config.reasoningEffort;
+            } else if (
               this.model.startsWith("o") ||
               this.model.startsWith("openai/o") ||
               this.model === "gpt-5.2"
@@ -1254,9 +1403,10 @@ export class AgentLoop {
                   }
                   return true;
                 }),
-                ...(Object.keys(mergedExtraBody).length > 0
-                  ? { extra_body: mergedExtraBody }
-                  : {}),
+                // Spread provider-specific fields at top level. OpenAI SDK v6
+                // forwards the body verbatim and does NOT unpack an
+                // `extra_body` wrapper, so nesting would silently drop these.
+                ...mergedExtraBody,
               });
             }
             if (isLoggingEnabled()) {
@@ -1468,6 +1618,22 @@ export class AgentLoop {
           ) => {
             if (messageProcessed) {return;}
             messageProcessed = true;
+
+            // Strip raw <think>/<thinking> blocks from persisted/re-sent
+            // content. Models that emit reasoning inline would otherwise have
+            // it re-fed to providers; move it to `reasoning_content` instead.
+            if (typeof msg.content === "string" && /<think(?:ing)?\b/i.test(msg.content)) {
+              const { display, thoughts } = extractThinkBlocks(msg.content);
+              msg.content = display;
+              if (thoughts.length > 0) {
+                const prev =
+                  typeof (msg as any).reasoning_content === "string"
+                    ? (msg as any).reasoning_content
+                    : "";
+                (msg as any).reasoning_content =
+                  prev + (prev ? "\n" : "") + thoughts.join("\n");
+              }
+            }
 
             if (this.lastThoughtSignature) {
               (msg as any).thought_signature = this.lastThoughtSignature;
@@ -2055,50 +2221,4 @@ export class AgentLoop {
     }
   }
 
-  // we need until we can depend on streaming events
-  // @ts-expect-error Why was this needed?
-  private async processEventsWithoutStreaming(
-    output: Array<ChatCompletionMessageParam>,
-    emitItem: (item: ChatCompletionMessageParam) => void,
-  ): Promise<Array<ChatCompletionMessageParam>> {
-    // If the agent has been canceled we should short‑circuit immediately to
-    // avoid any further processing (including potentially expensive tool
-    // calls). Returning an empty array ensures the main run‑loop terminates
-    // promptly.
-    if (this.canceled) {
-      return [];
-    }
-    const turnInput: Array<ChatCompletionMessageParam> = [];
-    for (const item of output) {
-      if (item.role === "tool") {
-        const ctx: AgentContext = {
-          config: this.config,
-          approvalPolicy: this.approvalPolicy,
-          execAbortController: this.execAbortController,
-          getCommandConfirmation: this.getCommandConfirmation,
-          getUserChoice: this.getUserChoice,
-          onItem: this.onItem,
-          onFileAccess: this.onFileAccess,
-          onTasksUpdate: this.onTasksUpdate,
-          pluginManager: this.pluginManager,
-          mcpManager: this.mcpManager,
-          oai: this.oai,
-          model: this.model,
-          agent: this,
-        };
-        // eslint-disable-next-line no-await-in-loop
-        const result = await handleFunctionCall(
-          ctx,
-          item,
-          this.toolCallHistory,
-          this.onLoading,
-          this.onPartialUpdate,
-          this.isFocused,
-        );
-        turnInput.push(...result);
-      }
-      emitItem(item);
-    }
-    return turnInput;
-  }
 }

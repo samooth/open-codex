@@ -100,7 +100,10 @@ describe("AgentLoop Custom Parameters", () => {
     ]);
 
     expect(lastCreateParams).not.toBeNull();
-    expect(lastCreateParams.extra_body).toEqual(extraBody);
+    // OpenAI SDK v6 forwards the body verbatim and does NOT unpack an
+    // `extra_body` wrapper; provider fields must be spread at top level.
+    expect(lastCreateParams.extra_body).toBeUndefined();
+    expect(lastCreateParams.options).toEqual(extraBody.options);
   });
 
   it("passes temperature from config to OpenAI create call", async () => {
@@ -168,7 +171,8 @@ describe("AgentLoop Custom Parameters", () => {
     ]);
 
     expect(lastCreateParams).not.toBeNull();
-    expect(lastCreateParams.extra_body.options).toEqual({
+    expect(lastCreateParams.extra_body).toBeUndefined();
+    expect(lastCreateParams.options).toEqual({
       top_k: 40,
       repeat_penalty: 1.1,
       num_ctx: 16384,

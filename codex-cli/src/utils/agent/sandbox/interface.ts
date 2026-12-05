@@ -18,6 +18,15 @@ export type ExecResult = {
   stdout: string;
   stderr: string;
   exitCode: number;
+  /**
+   * For `apply_patch`, path -> backup content (null if the file didn't exist
+   * before the patch). Used to revert the change (e.g. `/undo`).
+   */
+  backups?: Record<string, string | null>;
+  /** For `apply_patch`, whether the patch was applied. */
+  success?: boolean;
+  /** For `apply_patch`, amount of fuzz used when matching context. */
+  fuzz?: number;
 };
 
 /**

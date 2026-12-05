@@ -16,11 +16,11 @@ State of this fork's plugin surface (verified against `codex-cli/src`):
 |---|---|---|
 | Custom tools via `.js` files in `~/.open-codex/plugins/` | works | `utils/agent/plugin-manager.ts` |
 | Tool args passed as JSON **string** | works | `utils/agent/function-call-handler.ts:632` |
-| Per-plugin options channel | **missing** | — |
-| System-prompt injection hook | **missing** | prompt assembled in `utils/agent/agent-loop.ts` (~`combinedSystemPrompt`) |
-| Plugin lifecycle (dispose on exit) | **missing** | `loadPlugins()` called once in `cli.tsx:698` |
+| Per-plugin options channel | works | `plugin-manager.ts` `loadPlugins(options)`, per-plugin `options?.[pluginName]`, `config.plugins` |
+| System-prompt injection hook | works | `experimental.chat.system.transform` / `PluginManager.applySystemTransforms`, called in `agent-loop.ts` |
+| Plugin lifecycle (dispose on exit) | works | `PluginManager.disposeAll()` on shutdown + per-session in serve; `cli.tsx` |
 | Event/notification channel to plugin | **missing** | `AgentContext.onItem` exists (`utils/agent/types.ts:64`) but is UI-only |
-| Multi-tool plugins (one module → N tools) | **missing** | one tool per file (`plugin-manager.ts:46-58`) |
+| Multi-tool plugins (one module → N tools) | works | function-shape `tool: {…}` map; `registerTool`; `plugin-manager.ts` |
 
 ---
 

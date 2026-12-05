@@ -37,6 +37,7 @@ const suggestions = [
 const slashCommands = [
   { name: "/model", description: "switch model" },
   { name: "/clear", description: "clear context" },
+  { name: "/compact", description: "compact history (LLM summary)" },
   { name: "/history", description: "show current history" },
   { name: "/history restore", description: "restore a past session" },
   { name: "/memory", description: "manage project memory" },
@@ -70,6 +71,7 @@ export default function TerminalChatInput({
   submitInput,
   confirmationPrompt,
   setPrevItems,
+  onCompact,
   setItems,
   openOverlay,
   openHistorySelectOverlay,
@@ -117,6 +119,7 @@ export default function TerminalChatInput({
   submitInput: (input: Array<ChatCompletionMessageParam>) => void;
   confirmationPrompt: React.ReactNode | null;
   setPrevItems: (prevItems: Array<ChatCompletionMessageParam>) => void;
+  onCompact?: (keep?: number, useSummary?: boolean) => Promise<void> | void;
   setItems: React.Dispatch<
     React.SetStateAction<Array<ChatCompletionMessageParam>>
   >;
@@ -672,6 +675,13 @@ export default function TerminalChatInput({
           onExit();
           process.exit(0);
         }, 60);
+        return;
+      } else if (inputValue === "/compact" || inputValue.startsWith("/compact ")) {
+        setInput("");
+        const arg = inputValue.slice("/compact".length).trim();
+        const keep = arg ? parseInt(arg, 10) : undefined;
+        const useSummary = arg.toLowerCase() !== "trim";
+        void Promise.resolve(onCompact?.(Number.isFinite(keep) ? keep : undefined, useSummary));
         return;
       } else if (inputValue === "/clear" || inputValue === "clear") {
         setInput("");

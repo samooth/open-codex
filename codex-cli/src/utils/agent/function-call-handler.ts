@@ -6,10 +6,16 @@ import { handleExecCommand } from "./handle-exec-command.js";
 import { log, isLoggingEnabled } from "./log.js";
 import { prefix } from "./system-prompt.js";
 import { TOOL_APPLY_PATCH, TOOL_SHELL } from "./tool-constants.js";
+import path from "node:path";
 import { tools } from "./tool-definitions.js";
 import * as handlers from "./tool-handlers.js";
 import { validateFileSyntax } from "./validate-file.js";
 import { appendFileSync } from "fs";
+
+
+function resolvePatchPath(root: string, p: string): string {
+  return path.isAbsolute(p) ? p : path.resolve(root, p);
+}
 
 export async function handleFunctionCall(
   ctx: AgentContext,
@@ -278,11 +284,17 @@ export async function handleFunctionCall(
           ctx.onFileAccess?.(file);
         }
 
-        if (metadata["exit_code"] === 0) {
+          // Only validate when the patch was actually applied (not on failure or dry-run).
+        if (metadata["exit_code"] === 0 && metadata["dry_run"] !== true) {
+          const patchWorkdir =
+            typeof (args as any).workdir === "string" && (args as any).workdir
+              ? (args as any).workdir
+              : process.cwd();
           for (const file of affectedFiles) {
-            const validation = await validateFileSyntax(file, {
-              enableDeepLinter: ctx.config.enableDeepLinter,
-            });
+            const validation = await validateFileSyntax(
+              resolvePatchPath(patchWorkdir, file),
+              { enableDeepLinter: ctx.config.enableDeepLinter },
+            );
             if (!validation.isValid) {
               outputText = `Error: The patch was applied but file "${file}" now contains issues:\n${validation.error}\nPlease fix these issues and apply a new patch.`;
               metadata["exit_code"] = 1;

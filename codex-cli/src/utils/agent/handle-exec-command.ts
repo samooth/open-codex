@@ -164,15 +164,20 @@ export async function handleExecCommand(
   const safety = canAutoApprove(command, policy, [process.cwd()]);
 
   let runInSandbox: boolean;
+  let safetyApplyPatchOverride: ApplyPatchCommand | undefined | null;
   switch (safety.type) {
     case "ask-user": {
-      const review = await askUserPermission(
+      const { rejected, applyPatch } = await askUserPermission(
         args,
         safety.applyPatch,
         getCommandConfirmation,
       );
-      if (review != null) {
-        return review;
+      if (rejected != null) {
+        return rejected;
+      }
+      // Honor a caller-returned (e.g. hunk-filtered) patch, if provided.
+      if (applyPatch !== undefined) {
+        safetyApplyPatchOverride = applyPatch;
       }
 
       runInSandbox = false;
@@ -193,7 +198,10 @@ export async function handleExecCommand(
     }
   }
 
-  const { applyPatch } = safety;
+  const applyPatch =
+    safetyApplyPatchOverride !== undefined
+      ? (safetyApplyPatchOverride ?? undefined)
+      : safety.applyPatch;
 
   if (abortSignal?.aborted) {
     return {
@@ -230,13 +238,13 @@ export async function handleExecCommand(
     config.fullAutoErrorMode &&
     config.fullAutoErrorMode === FullAutoErrorMode.ASK_USER
   ) {
-    const review = await askUserPermission(
+    const { rejected } = await askUserPermission(
       args,
       safety.applyPatch,
       getCommandConfirmation,
     );
-    if (review != null) {
-      return review;
+    if (rejected != null) {
+      return rejected;
     } else {
       if (abortSignal?.aborted) {
         return {
@@ -265,7 +273,7 @@ function convertSummaryToResult(
   summary: ExecCommandSummary,
   args?: ExecInput
 ): HandleExecCommandResult {
-  const { stdout, stderr, exitCode, durationMs, workdir } = summary;
+  const { stdout, stderr, exitCode, durationMs, workdir, backups, fuzz } = summary;
   let outputText = stdout || stderr;
 
   if (exitCode !== 0 && args) {
@@ -281,6 +289,8 @@ function convertSummaryToResult(
       exit_code: exitCode,
       duration_seconds: Math.round(durationMs / 100) / 10,
       working_directory: workdir,
+      ...(backups ? { backups } : {}),
+      ...(typeof fuzz === "number" ? { fuzz } : {}),
     },
   };
 }
@@ -292,6 +302,8 @@ type ExecCommandSummary = {
   exitCode: number;
   durationMs: number;
   workdir: string;
+  backups?: Record<string, string | null>;
+  fuzz?: number;
 };
 
 async function execCommand(
@@ -338,7 +350,11 @@ async function execCommand(
   const start = Date.now();
   const execResult =
     applyPatchCommand != null
-      ? execApplyPatch(applyPatchCommand.patch, applyPatchCommand.excludedHunks)
+      ? execApplyPatch(
+          applyPatchCommand.patch,
+          applyPatchCommand.excludedHunks,
+          execInput.workdir,
+        )
       : await exec(
           execInput,
           await getSandbox(runInSandbox),
@@ -361,6 +377,8 @@ async function execCommand(
     exitCode,
     durationMs: duration,
     workdir: workdir ?? process.cwd(),
+    ...(execResult.backups ? { backups: execResult.backups } : {}),
+    ...(typeof execResult.fuzz === "number" ? { fuzz: execResult.fuzz } : {}),
   };
 }
 
@@ -404,11 +422,14 @@ async function askUserPermission(
     command: Array<string>,
     applyPatch: ApplyPatchCommand | undefined,
   ) => Promise<CommandConfirmation>,
-): Promise<HandleExecCommandResult | null> {
-  const { review: decision, customDenyMessage } = await getCommandConfirmation(
-    args.cmd,
-    applyPatchCommand,
-  );
+): Promise<{
+  /** Non-null if execution should be rejected. */
+  rejected: HandleExecCommandResult | null;
+  /** Caller-returned applyPatch (e.g. hunk-filtered), if any. */
+  applyPatch?: ApplyPatchCommand | undefined;
+}> {
+  const confirmation = await getCommandConfirmation(args.cmd, applyPatchCommand);
+  const { review: decision, customDenyMessage } = confirmation;
 
   if (decision === ReviewDecision.ALWAYS) {
     // Persist this command so we won't ask again during this session…
@@ -428,6 +449,11 @@ async function askUserPermission(
     }
   }
 
+  // A caller may return a modified applyPatch (e.g. filtered hunks). Only
+  // honor it for affirmative decisions; absent field => keep original.
+  const applyPatchOverride =
+    confirmation.applyPatch === undefined ? undefined : confirmation.applyPatch;
+
   // Any decision other than an affirmative (YES / ALWAYS) aborts execution.
   if (decision !== ReviewDecision.YES && decision !== ReviewDecision.ALWAYS) {
     const note =
@@ -435,10 +461,14 @@ async function askUserPermission(
         ? customDenyMessage?.trim() || "No, don't do that — keep going though."
         : "No, don't do that — stop for now.";
     return {
-      outputText: "aborted",
-      metadata: { aborted: true, decision, note },
+      rejected: {
+        outputText: "aborted",
+        metadata: { aborted: true, decision, note },
+      },
     };
-  } else {
-    return null;
   }
+  return {
+    rejected: null,
+    ...(applyPatchOverride !== undefined ? { applyPatch: applyPatchOverride } : {}),
+  };
 }

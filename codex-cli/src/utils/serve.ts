@@ -19,7 +19,7 @@ import {
   flushRollout,
 } from "./storage/save-rollout.js";
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import fs, { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -56,7 +56,7 @@ interface Session {
   currentTool: string | null;
   pendingApprovals: Map<
     string,
-    { resolve: (value: CommandConfirmation) => void }
+    { resolve: (value: CommandConfirmation) => void; timer?: NodeJS.Timeout }
   >;
 }
 
@@ -132,7 +132,10 @@ function authorize(
 ): boolean {
   if (token) {
     const auth = req.headers.authorization ?? "";
-    return auth === `Bearer ${token}`;
+    const expected = `Bearer ${token}`;
+    const a = Buffer.from(auth);
+    const b = Buffer.from(expected);
+    return a.length === b.length && timingSafeEqual(a, b);
   }
   return isLocalAddress(req);
 }
@@ -469,7 +472,14 @@ async function createSession(
       }
 
       return new Promise<CommandConfirmation>((resolve) => {
-        session.pendingApprovals.set(approvalId, { resolve });
+        // Auto-deny if not answered in time; never hang the run forever.
+        const timer = setTimeout(() => {
+          if (session.pendingApprovals.delete(approvalId)) {
+            try { resolve({ review: ReviewDecision.NO_CONTINUE }); } catch { /* ignore */ }
+          }
+        }, APPROVAL_TIMEOUT_MS);
+        timer.unref?.();
+        session.pendingApprovals.set(approvalId, { resolve, timer });
       });
     },
     onReset: () => {
@@ -504,6 +514,10 @@ async function createSession(
 }
 
 let runQueue: Promise<void> = Promise.resolve();
+
+// Max time a pending approval waits before auto-denying (default 5 min; 0 disables).
+const APPROVAL_TIMEOUT_MS =
+  Number(process.env["OPEN_CODEX_APPROVAL_TIMEOUT_MS"] ?? 300_000) || 0;
 
 async function runPromptTask(
   session: Session,
@@ -616,6 +630,45 @@ async function processPromptQueue(session: Session): Promise<void> {
     }
   }
   session.processingPrompts = false;
+}
+
+// Resolve `target` and ensure it stays inside `root` (blocks `..` escapes).
+function confinePath(root: string, target: string): string {
+  const base = path.resolve(root);
+  const resolved = path.resolve(base, target);
+  if (resolved !== base && !resolved.startsWith(base + path.sep)) {
+    throw new Error(`path escapes workspace root: ${target}`);
+  }
+  return resolved;
+}
+
+// Keys whose values must never be returned over the API.
+const SECRET_KEYS = new Set([
+  "apiKey", "apikey", "api_key", "serpApiKey", "key", "token",
+  "secret", "password", "authorization", "anthropic_api_key",
+]);
+
+function redactSecrets(value: unknown, depth = 0): unknown {
+  if (depth > 8 || value == null) {return value;}
+  if (Array.isArray(value)) {return value.map((v) => redactSecrets(v, depth + 1));}
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SECRET_KEYS.has(k)) {out[k] = v == null ? v : "***redacted***";}
+      else {out[k] = redactSecrets(v, depth + 1);}
+    }
+    return out;
+  }
+  return value;
+}
+
+// Settle every pending approval for a session (e.g. on interrupt/terminate/timeout).
+function settlePendingApprovals(session: Session, review: ReviewDecision): void {
+  for (const [id, pending] of session.pendingApprovals) {
+    if (pending.timer) {clearTimeout(pending.timer);}
+    try { pending.resolve({ review }); } catch { /* ignore */ }
+    session.pendingApprovals.delete(id);
+  }
 }
 
 function matchSessionPath(
@@ -812,6 +865,7 @@ export function createServeServer(options: ServeOptions): http.Server {
 
         // DELETE /session/:id
         if (sm.rest === "" && method === "DELETE") {
+          settlePendingApprovals(session, ReviewDecision.NO_CONTINUE);
           try {
             session.agentLoop.terminate();
           } catch {
@@ -883,6 +937,8 @@ export function createServeServer(options: ServeOptions): http.Server {
 
         // POST /session/:id/interrupt
         if (sm.rest === "/interrupt" && method === "POST") {
+          // Release any pending approval first (default-deny) so the run can unwind.
+          settlePendingApprovals(session, ReviewDecision.NO_CONTINUE);
           try {
             session.agentLoop.cancel();
           } catch {
@@ -919,6 +975,7 @@ export function createServeServer(options: ServeOptions): http.Server {
           } else if (decision === "no_exit" || decision === "no-exit") {
             review = ReviewDecision.NO_EXIT;
           }
+          if (pending.timer) {clearTimeout(pending.timer);}
           pending.resolve({ review });
           session.pendingApprovals.delete(approvalId);
           const payload = {
@@ -1027,15 +1084,15 @@ export function createServeServer(options: ServeOptions): http.Server {
           }
           const cwd = session.directory;
           const openFn = (p: string) =>
-            fs.readFileSync(path.resolve(cwd, p), "utf8");
+            fs.readFileSync(confinePath(cwd, p), "utf8");
           const writeFn = (p: string, c: string) =>
-            writeFileSync(path.resolve(cwd, p), c, "utf8");
+            writeFileSync(confinePath(cwd, p), c, "utf8");
           const removeFn = (p: string) => {
-            const rp = path.resolve(cwd, p);
+            const rp = confinePath(cwd, p);
             if (fs.existsSync(rp)) {unlinkSync(rp);}
           };
           const mkdirFn = (d: string) =>
-            mkdirSync(path.resolve(cwd, d), { recursive: true });
+            mkdirSync(confinePath(cwd, d), { recursive: true });
           try {
             const result = process_patch(
               String(patch),
@@ -1060,7 +1117,10 @@ export function createServeServer(options: ServeOptions): http.Server {
             sendJson(res, 400, { error: "path required" });
             return;
           }
-          const resolved = path.resolve(session.directory, String(p));
+          let resolved: string;
+          try {
+            resolved = confinePath(session.directory, String(p));
+          } catch (err) { sendJson(res, 400, { error: String(err) }); return; }
           try {
             const dir = path.dirname(resolved);
             if (!fs.existsSync(dir)) {
@@ -1091,6 +1151,11 @@ export function createServeServer(options: ServeOptions): http.Server {
             {(session.config as any).maxTokens = body.maxTokens;}
           session.config.model = session.model;
           if (session.provider) {session.config.provider = session.provider;}
+          // Apply to the live agent loop so subsequent requests actually use
+          // the new model/provider and a rebuilt client (not just report it).
+          try {
+            session.agentLoop.updateConfig(session.config);
+          } catch { /* best effort; reported state already updated */ }
           emit(session, "session.model.changed", {
             model: session.model,
             provider: session.provider,
@@ -1122,7 +1187,7 @@ export function createServeServer(options: ServeOptions): http.Server {
                 ...systemItems,
                 {
                   role: "assistant",
-                  content: `Conversation summary:\\n${summary}`,
+                  content: `Conversation summary:\n${summary}`,
                 },
               ];
               removed = otherItems.length;
@@ -1198,7 +1263,8 @@ export function createServeServer(options: ServeOptions): http.Server {
 
       // GET /config
       if (pathname === "/config" && method === "GET") {
-        sendJson(res, 200, baseConfig);
+        // Never leak API keys / secrets.
+        sendJson(res, 200, redactSecrets(baseConfig));
         return;
       }
 
@@ -1208,7 +1274,7 @@ export function createServeServer(options: ServeOptions): http.Server {
         if (body && typeof body === "object") {
           Object.assign(baseConfig, body);
         }
-        sendJson(res, 200, baseConfig);
+        sendJson(res, 200, redactSecrets(baseConfig));
         return;
       }
 
@@ -1355,7 +1421,10 @@ export function createServeServer(options: ServeOptions): http.Server {
       // Files
       if (pathname === "/file/list" && method === "GET") {
         const dir = url.searchParams.get("path") || ".";
-        const resolved = path.resolve(process.cwd(), dir);
+        let resolved: string;
+        try {
+          resolved = confinePath(process.cwd(), dir);
+        } catch (err) { sendJson(res, 400, { error: String(err) }); return; }
         try {
           const entries = fs.readdirSync(resolved, { withFileTypes: true });
           sendJson(
@@ -1378,7 +1447,10 @@ export function createServeServer(options: ServeOptions): http.Server {
           sendJson(res, 400, { error: "path required" });
           return;
         }
-        const resolved = path.resolve(process.cwd(), p);
+        let resolved: string;
+        try {
+          resolved = confinePath(process.cwd(), p);
+        } catch (err) { sendJson(res, 400, { error: String(err) }); return; }
         try {
           const content = fs.readFileSync(resolved, "utf8");
           sendJson(res, 200, { path: p, content });
@@ -1396,7 +1468,10 @@ export function createServeServer(options: ServeOptions): http.Server {
           sendJson(res, 400, { error: "path required" });
           return;
         }
-        const resolved = path.resolve(process.cwd(), String(p));
+        let resolved: string;
+        try {
+          resolved = confinePath(process.cwd(), String(p));
+        } catch (err) { sendJson(res, 400, { error: String(err) }); return; }
         try {
           const dir = path.dirname(resolved);
           if (!fs.existsSync(dir)) {
@@ -1421,16 +1496,17 @@ export function createServeServer(options: ServeOptions): http.Server {
         const cwd = body?.directory
           ? path.resolve(String(body.directory))
           : process.cwd();
+        // Confine every file touched (inside the patch too) to the workspace root.
         const openFn = (p: string) =>
-          fs.readFileSync(path.resolve(cwd, p), "utf8");
+          fs.readFileSync(confinePath(cwd, p), "utf8");
         const writeFn = (p: string, c: string) =>
-          writeFileSync(path.resolve(cwd, p), c, "utf8");
+          writeFileSync(confinePath(cwd, p), c, "utf8");
         const removeFn = (p: string) => {
-          const rp = path.resolve(cwd, p);
+          const rp = confinePath(cwd, p);
           if (fs.existsSync(rp)) {unlinkSync(rp);}
         };
         const mkdirFn = (d: string) =>
-          mkdirSync(path.resolve(cwd, d), { recursive: true });
+          mkdirSync(confinePath(cwd, d), { recursive: true });
         try {
           const result = process_patch(
             String(patch),

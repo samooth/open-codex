@@ -227,7 +227,11 @@ export async function* googleToOpenAiStream(
         choices: [
           {
             delta,
-            finish_reason: candidate?.finishReason?.toLowerCase() || null,
+            // Normalize Google `MAX_TOKENS` to OpenAI `length`.
+              finish_reason:
+                candidate?.finishReason?.toUpperCase() === "MAX_TOKENS"
+                  ? "length"
+                  : candidate?.finishReason?.toLowerCase() || null,
             thought_signature: lastThoughtSignature,
           },
         ],

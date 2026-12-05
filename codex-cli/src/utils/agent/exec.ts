@@ -16,6 +16,7 @@ import { execWithSeatbelt } from "./sandbox/macos-seatbelt.js";
 import { exec as rawExec } from "./sandbox/raw-exec.js";
 import { formatCommandForDisplay } from "../../format-command.js";
 import fs from "fs";
+import path from "path";
 import os from "os";
 import { parse, quote } from "shell-quote";
 
@@ -94,6 +95,7 @@ export function exec(
 export function execApplyPatch(
   patchText: string,
   excludedHunks?: Record<string, Array<number>>,
+  workdir?: string,
 ): ExecResult {
   // If we have exclusions, we need to rebuild the patch text without those hunks
   let finalPatchText = patchText;
@@ -165,25 +167,45 @@ export function execApplyPatch(
     finalPatchText = rebuiltPatch;
   }
 
+  // Apply relative to `workdir` (like `exec` cwd for shell), not always
+  // process.cwd(). Confine every touched file to that root.
+  const root = workdir ? path.resolve(workdir) : process.cwd();
+  const confine = (p: string): string => {
+    const resolved = path.resolve(root, p);
+    if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+      throw new Error(`path escapes workspace root: ${p}`);
+    }
+    return resolved;
+  };
   try {
     const result = process_patch(
       finalPatchText,
-      (p) => fs.readFileSync(p, "utf8"),
-      (p, c) => fs.writeFileSync(p, c, "utf8"),
-      (p) => fs.unlinkSync(p),
+      (p) => fs.readFileSync(confine(p), "utf8"),
+      (p, c) => fs.writeFileSync(confine(p), c, "utf8"),
+      (p) => fs.unlinkSync(confine(p)),
+      (p) => fs.mkdirSync(confine(p), { recursive: true }),
     );
+    const details = result.details ?? {};
     return {
       stdout: result.message,
       stderr: "",
-      exitCode: 0,
+      // A patch that `process_patch` reports as `success:false` was NOT applied;
+      // surface it as a non-zero exit so the caller/model knows it failed.
+      exitCode: result.success ? 0 : 1,
+      success: result.success,
+      ...(result.success && details.backups
+        ? { backups: details.backups as Record<string, string | null> }
+        : {}),
+      ...(typeof details.fuzz === "number" ? { fuzz: details.fuzz } : {}),
     };
   } catch (error: unknown) {
-    // @ts-expect-error error might not be an object or have a message property.
-    const stderr = String(error.message ?? error);
+    const stderr =
+      error instanceof Error ? error.message : String(error);
     return {
       stdout: "",
       stderr: stderr,
       exitCode: 1,
+      success: false,
     };
   }
 }

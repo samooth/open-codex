@@ -254,6 +254,24 @@ export default function TerminalChat({
     setPendingPinAction("unpin");
   };
 
+  const handleCompact = async (keep = 20, useSummary = true) => {
+    try {
+      const { compactItems } = await import("../../utils/agent/agent-loop.js");
+      const cfg = (agent as any)?.config;
+      const compacted = await compactItems(cfg, prevItems, keep, useSummary);
+      setPrevItems(compacted as any);
+      setItems((prev) => [
+        ...prev,
+        { role: "assistant", content: [{ type: "text", text: `Compacted context → ${compacted.length} message(s).` }] } as any,
+      ]);
+    } catch (e) {
+      setItems((prev) => [
+        ...prev,
+        { role: "assistant", content: [{ type: "text", text: `Compact failed: ${e instanceof Error ? e.message : String(e)}` }] } as any,
+      ]);
+    }
+  };
+
   const handleUndo = async () => {
     if (!agent) {
       return;
@@ -1027,6 +1045,7 @@ export default function TerminalChat({
           setWelcomeSelected={setWelcomeSelected}
           onWelcomeActivate={handleWelcomeActivate}
           setPrevItems={setPrevItems}
+          onCompact={handleCompact}
           confirmationPrompt={confirmationPrompt}
           openOverlay={() => openOverlay("history")}
           openHistorySelectOverlay={() => openOverlay("history-select")}

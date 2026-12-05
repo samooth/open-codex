@@ -449,6 +449,7 @@ export const ProviderConfigSchema = z.object({
   topP: z.number().optional(),
   topK: z.number().optional(),
   maxTokens: z.number().optional(),
+  reasoningEffort: z.enum(["none","minimal","low","medium","high","xhigh"]).optional(),
   seed: z.number().optional(),
   stop: z.array(z.string().min(1)).optional(),
   presencePenalty: z.number().optional(),
@@ -491,6 +492,7 @@ export const StoredConfigSchema = z.object({
   topP: z.number().optional(),
   topK: z.number().optional(),
   maxTokens: z.number().optional(),
+  reasoningEffort: z.enum(["none","minimal","low","medium","high","xhigh"]).optional(),
   seed: z.number().optional(),
   stop: z.array(z.string().min(1)).optional(),
   presencePenalty: z.number().optional(),
@@ -538,6 +540,7 @@ export type AppConfig = {
   topP?: number;
   topK?: number;
   maxTokens?: number;
+  reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
   seed?: number;
   stop?: Array<string>;
   presencePenalty?: number;
@@ -561,6 +564,10 @@ const PROJECT_DOC_FILENAMES = [
   "open-codex.md",
   ".open-codex.md",
   "OPEN-CODEX.md",
+  // Cross-agent conventions: AGENTS.md is the emerging standard; CLAUDE.md
+  // is widely used. Honor both so existing project docs work out of the box.
+  "AGENTS.md",
+  "CLAUDE.md",
   "codex.md",
   "CODEX.md",
 ];
@@ -866,6 +873,9 @@ export const loadConfig = (
     maxTokens:
       storedConfig.providers?.[effectiveProvider]?.maxTokens ??
       storedConfig.maxTokens,
+    reasoningEffort:
+      storedConfig.providers?.[effectiveProvider]?.reasoningEffort ??
+      storedConfig.reasoningEffort,
     seed: storedConfig.providers?.[effectiveProvider]?.seed ?? storedConfig.seed,
     stop: (() => { const f = ((storedConfig.providers?.[effectiveProvider]?.stop ?? storedConfig.stop) || []).filter((x: string) => typeof x === 'string' && x.trim().length > 0); return f.length ? f : undefined; })(),
     presencePenalty:

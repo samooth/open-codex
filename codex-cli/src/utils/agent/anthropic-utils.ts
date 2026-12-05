@@ -256,10 +256,11 @@ export async function* anthropicToOpenAiStream(
         }
       }
     } else if (event.type === "message_delta" && event.delta.stop_reason) {
+      // Map Anthropic's `max_tokens` to OpenAI's `length` so auto-continue
+      // (finish_reason==="length") works across providers.
+      const stop = event.delta.stop_reason;
       finish_reason =
-        event.delta.stop_reason === "end_turn"
-          ? "stop"
-          : event.delta.stop_reason;
+        stop === "end_turn" ? "stop" : stop === "max_tokens" ? "length" : stop;
     }
 
     if (

@@ -4,13 +4,13 @@ OpenCodex supports an extensible plugin system that allows you to add custom too
 
 ## How it Works
 
-1.  **Plugins Directory**: OpenCodex scans `~/.open-codex/plugins/` for `.js` files.
+1.  **Plugins Directory**: OpenCodex scans `~/.open-codex/plugins/` for `.js` or `.ts` files.
 2.  **Dynamic Loading**: Every `.js` file that exports a default object matching the `PluginTool` interface is automatically loaded at startup.
 3.  **Tool Availability**: Once loaded, these tools are included in the agent's system prompt and can be called by the LLM just like built-in tools (e.g., `read_file`, `shell`).
 
 ## Creating a Plugin
 
-A plugin must be a JavaScript file (ESM) that exports a default object with two properties:
+A plugin must be a JavaScript (ESM) or TypeScript module that exports a default object with two properties:
 - `definition`: The OpenAI-compatible tool definition (JSON schema).
 - `handler`: An async function that implements the tool's logic.
 

@@ -127,7 +127,7 @@ tests tocados). Sin breaking changes de props salvo adiciones opcionales.
 - `npm run build` — OK (dist/cli.js 4.3 MB regenerado)
 - `npx tsc --noEmit` — sin errores nuevos (los de `agent-loop.ts`, `mcp-manager.ts` y
   4 unused en `terminal-message-history.tsx` son preexistentes)
-- `npx vitest run` — 20 failed / 213 passed, **idéntico al baseline sin cambios**
+- `npx vitest run` — 2 failed / 246 passed / 2 skipped, verificado tras los cambios (baseline actual; ver NOTA de higiene)
   (verificado con git stash antes/después; los fallos son tests preexistentes de
   multiline-editor, thought-rendering y agent-loop, con timing flaky)
 - ESLint limpio en todos los archivos nuevos y tocados por las QW (los errores

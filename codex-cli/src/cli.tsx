@@ -77,10 +77,10 @@ const cli = meow(
   Options
     -h, --help                 Show usage and exit
     -v, --version              Print the version and exit
-    -m  --provider <provider>  Provider to use for completions (default: openai, options: openai, gemini, google, openrouter, ollama, xai)
-    -m, --model <model>        Model to use for completions (default: o4-mini)
+    -p, --provider <provider>  Provider to use for completions (default: openai, options: openai, gemini, google, openrouter, ollama, xai, deepseek, hf, llama.cpp, openrouter, ...)
+    -m, --model <model>        Model to use for completions
     -i, --image <path>         Path(s) to image files to include as input
-    -v, --view <rollout>       Inspect a previously saved rollout instead of starting a session
+    --view <rollout>           Inspect a previously saved rollout instead of starting a session
     -q, --quiet                Non-interactive mode that only prints the assistant's final output
     -r, --recipe <name>        Apply a predefined prompt template (recipe) to the input
     -c, --config               Open the instructions file in your editor
@@ -529,7 +529,9 @@ if (quietMode) {
 
   // Determine approval policy for quiet mode based on flags
   const quietApprovalPolicy: ApprovalPolicy =
-    cli.flags.fullAuto || cli.flags.approvalMode === "full-auto"
+    cli.flags.fullAuto ||
+    cli.flags.dangerouslyAutoApproveEverything ||
+    cli.flags.approvalMode === "full-auto"
       ? AutoApprovalMode.FULL_AUTO
       : cli.flags.autoEdit || cli.flags.approvalMode === "auto-edit"
         ? AutoApprovalMode.AUTO_EDIT
@@ -561,7 +563,9 @@ if (quietMode) {
 // 5. Default – suggest mode (prompt for everything).
 
 const approvalPolicy: ApprovalPolicy =
-  cli.flags.fullAuto || cli.flags.approvalMode === "full-auto"
+  cli.flags.fullAuto ||
+  cli.flags.dangerouslyAutoApproveEverything ||
+  cli.flags.approvalMode === "full-auto"
     ? AutoApprovalMode.FULL_AUTO
     : cli.flags.autoEdit || cli.flags.approvalMode === "auto-edit"
       ? AutoApprovalMode.AUTO_EDIT

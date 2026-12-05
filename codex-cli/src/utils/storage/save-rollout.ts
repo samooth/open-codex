@@ -239,12 +239,19 @@ export async function undoLastChange(
     // Collect all backups from tool outputs in this turn
     const turnItems = items.slice(lastUserIndex);
     const backups: Record<string, string | null> = {};
+    // Remember each backup's working directory so relative keys restore correctly.
+    const backupRoots = new Map<string, string>();
 
     for (const item of turnItems) {
       if (item.role === "tool" && typeof item.content === "string") {
         try {
           const parsed = JSON.parse(item.content);
           if (parsed.metadata?.backups) {
+            if (typeof parsed.metadata.working_directory === "string") {
+              for (const key of Object.keys(parsed.metadata.backups)) {
+                backupRoots.set(key, parsed.metadata.working_directory);
+              }
+            }
             Object.assign(backups, parsed.metadata.backups);
           }
         } catch {
@@ -253,12 +260,18 @@ export async function undoLastChange(
       }
     }
 
-    // Revert files
-    for (const [path, content] of Object.entries(backups)) {
+    // Revert files (resolve relative keys against their original working dir).
+    for (const [key, content] of Object.entries(backups)) {
+      const root = backupRoots.get(key);
+      const target = path.isAbsolute(key)
+        ? key
+        : root
+          ? path.resolve(root, key)
+          : key;
       if (content === null) {
-        removeFn(path);
+        removeFn(target);
       } else {
-        writeFn(path, content);
+        writeFn(target, content);
       }
     }
 
