@@ -34,6 +34,7 @@ type Props = {
     React.SetStateAction<Array<ExtendedChatCompletionMessageParam>>
   >;
   prevItems: Array<ExtendedChatCompletionMessageParam>;
+  loading?: boolean;
   setPrevItems: React.Dispatch<
     React.SetStateAction<Array<ExtendedChatCompletionMessageParam>>
   >;
@@ -53,6 +54,7 @@ export default function TerminalChatOverlays({
   setItems,
   prevItems,
   setPrevItems,
+  loading,
   approvalPolicy,
   setApprovalPolicy,
   handleUndo,
@@ -127,7 +129,10 @@ export default function TerminalChatOverlays({
       {overlayMode === "model" && (
         <ModelOverlay
           currentModel={model}
-          hasLastResponse={Boolean(prevItems.length > 0)}
+          // Only lock model switching while a turn is actually running.
+          // `prevItems` (conversation history) must NOT block switching; a
+          // previous provider error leaves history but no active turn.
+          hasLastResponse={Boolean(loading)}
           onSelect={(newModel) => {
             if (isLoggingEnabled()) {
               log(

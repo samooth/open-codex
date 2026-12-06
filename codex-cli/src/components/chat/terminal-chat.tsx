@@ -1197,6 +1197,7 @@ export default function TerminalChat({
           setItems={setItems}
           prevItems={prevItems}
           setPrevItems={setPrevItems}
+          loading={loading}
           approvalPolicy={approvalPolicy}
           setApprovalPolicy={setApprovalPolicy}
           handleUndo={handleUndo}
