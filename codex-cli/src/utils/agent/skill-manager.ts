@@ -27,10 +27,7 @@ export class SkillManager {
   private pluginManager: PluginManager;
   private searchPaths: Array<string>;
 
-  constructor(
-    pluginManager: PluginManager,
-    searchPaths: Array<string> = [],
-  ) {
+  constructor(pluginManager: PluginManager, searchPaths: Array<string> = []) {
     this.pluginManager = pluginManager;
     this.searchPaths = searchPaths;
   }
@@ -55,12 +52,15 @@ export class SkillManager {
    * Scan all search paths and load skills. First path wins on name collision.
    */
   public async loadSkills(): Promise<void> {
-    const paths = this.searchPaths.length > 0
-      ? this.searchPaths
-      : SkillManager.getDefaultSearchPaths(process.cwd());
+    const paths =
+      this.searchPaths.length > 0
+        ? this.searchPaths
+        : SkillManager.getDefaultSearchPaths(process.cwd());
 
     for (const dir of paths) {
-      if (!existsSync(dir)) {continue;}
+      if (!existsSync(dir)) {
+        continue;
+      }
       await this.scanDir(dir);
     }
 
@@ -69,13 +69,15 @@ export class SkillManager {
 
   private async scanDir(dir: string): Promise<void> {
     try {
-      const files = readdirSync(dir).filter((f) =>
-        f.endsWith(".js") || f.endsWith(".ts"),
+      const files = readdirSync(dir).filter(
+        (f) => f.endsWith(".js") || f.endsWith(".ts"),
       );
       for (const file of files) {
         const skillName = file.replace(/\.(js|ts)$/, "");
         if (this.skills.has(skillName)) {
-          log(`Skill ${skillName} skipped (already loaded from ${this.skills.get(skillName)!.origin})`);
+          log(
+            `Skill ${skillName} skipped (already loaded from ${this.skills.get(skillName)!.origin})`,
+          );
           continue;
         }
         const filePath = join(dir, file);
@@ -104,12 +106,16 @@ export class SkillManager {
             }
             dispose = result.dispose;
             if (result["experimental.chat.system.transform"]) {
-              this.pluginManager.registerSystemTransform(result["experimental.chat.system.transform"]);
+              this.pluginManager.registerSystemTransform(
+                result["experimental.chat.system.transform"],
+              );
             }
           } else if (module.default) {
             const raw = module.default as any;
             if (raw.tools) {
-              tools = Array.isArray(raw.tools) ? raw.tools : Object.values(raw.tools);
+              tools = Array.isArray(raw.tools)
+                ? raw.tools
+                : Object.values(raw.tools);
             }
             if (raw.manifest) {
               manifest = { ...manifest, ...raw.manifest };
@@ -132,7 +138,8 @@ export class SkillManager {
 
           for (const tool of tools) {
             const name =
-              (tool.definition as any).function?.name || (tool.definition as any).name;
+              (tool.definition as any).function?.name ||
+              (tool.definition as any).name;
             if (name) {
               this.pluginManager.registerTool(name, tool);
             }

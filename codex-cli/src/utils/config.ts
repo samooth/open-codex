@@ -10,7 +10,13 @@ import { log, isLoggingEnabled } from "./agent/log.js";
 import { AutoApprovalMode, FullAutoErrorMode } from "./auto-approval-mode.js";
 import { reportMissingAPIKeyForProvider } from "./model-utils.js";
 import { ThemeSchema } from "./theme.js";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "fs";
 import { load as loadYaml, dump as dumpYaml } from "js-yaml";
 import { homedir } from "os";
 import { dirname, join, extname, resolve as resolvePath } from "path";
@@ -18,6 +24,17 @@ import { z } from "zod";
 
 export const DEFAULT_APPROVAL_MODE = AutoApprovalMode.SUGGEST;
 export const DEFAULT_INSTRUCTIONS = "";
+
+// Keys that must never be persisted as a session-wide/persisted "always"
+// approval (S4). File-mutating tools stay confined + sandboxed, but are not
+// auto-approved; purge any heredado entry on save.
+export const NON_ALWAYSABLE_APPROVAL_KEYS = new Set<string>([
+  "apply_patch",
+  "edit_file",
+  "write_file",
+  "delete_file",
+  "rm",
+]);
 
 export const CONFIG_DIR = join(homedir(), ".open-codex");
 export const CONFIG_JSON_FILEPATH = join(CONFIG_DIR, "config.json");
@@ -37,8 +54,8 @@ export const OPENAI_TIMEOUT_MS =
 // refer to a provider by any of its names (e.g. "kilogateway" vs "kilocode")
 // and still resolve keys/URLs stored under a different alias.
 const PROVIDER_ALIASES: Record<string, Array<string>> = {
-  opencode: ["opencode", "opencode-zen", "opencodezen", "opencode_zen"],
-  kilocode: [
+  "opencode": ["opencode", "opencode-zen", "opencodezen", "opencode_zen"],
+  "kilocode": [
     "kilo",
     "kilocode",
     "kilogateway",
@@ -253,7 +270,9 @@ function resolveEnvBaseURL(provider: string): string {
     case "opencode-zen":
     case "opencodezen":
     case "opencode_zen":
-      url = process.env["OPENCODE_BASE_URL"] || process.env["OPENCODE_ZEN_BASE_URL"];
+      url =
+        process.env["OPENCODE_BASE_URL"] ||
+        process.env["OPENCODE_ZEN_BASE_URL"];
       break;
     case "kilo":
     case "kilocode":
@@ -449,7 +468,9 @@ export const ProviderConfigSchema = z.object({
   topP: z.number().optional(),
   topK: z.number().optional(),
   maxTokens: z.number().optional(),
-  reasoningEffort: z.enum(["none","minimal","low","medium","high","xhigh"]).optional(),
+  reasoningEffort: z
+    .enum(["none", "minimal", "low", "medium", "high", "xhigh"])
+    .optional(),
   seed: z.number().optional(),
   stop: z.array(z.string().min(1)).optional(),
   presencePenalty: z.number().optional(),
@@ -492,7 +513,9 @@ export const StoredConfigSchema = z.object({
   topP: z.number().optional(),
   topK: z.number().optional(),
   maxTokens: z.number().optional(),
-  reasoningEffort: z.enum(["none","minimal","low","medium","high","xhigh"]).optional(),
+  reasoningEffort: z
+    .enum(["none", "minimal", "low", "medium", "high", "xhigh"])
+    .optional(),
   seed: z.number().optional(),
   stop: z.array(z.string().min(1)).optional(),
   presencePenalty: z.number().optional(),
@@ -876,8 +899,16 @@ export const loadConfig = (
     reasoningEffort:
       storedConfig.providers?.[effectiveProvider]?.reasoningEffort ??
       storedConfig.reasoningEffort,
-    seed: storedConfig.providers?.[effectiveProvider]?.seed ?? storedConfig.seed,
-    stop: (() => { const f = ((storedConfig.providers?.[effectiveProvider]?.stop ?? storedConfig.stop) || []).filter((x: string) => typeof x === 'string' && x.trim().length > 0); return f.length ? f : undefined; })(),
+    seed:
+      storedConfig.providers?.[effectiveProvider]?.seed ?? storedConfig.seed,
+    stop: (() => {
+      const f = (
+        (storedConfig.providers?.[effectiveProvider]?.stop ??
+          storedConfig.stop) ||
+        []
+      ).filter((x: string) => typeof x === "string" && x.trim().length > 0);
+      return f.length ? f : undefined;
+    })(),
     presencePenalty:
       storedConfig.providers?.[effectiveProvider]?.presencePenalty ??
       storedConfig.presencePenalty,
@@ -922,9 +953,15 @@ export const loadConfig = (
       const EMPTY_CONFIG_JSON = JSON.stringify(EMPTY_STORED_CONFIG, null, 2);
 
       if (ext === ".yaml" || ext === ".yml") {
-        writeFileSync(actualConfigPath, dumpYaml(EMPTY_STORED_CONFIG), "utf-8");
+        writeFileSync(actualConfigPath, dumpYaml(EMPTY_STORED_CONFIG), {
+          encoding: "utf-8",
+          mode: 0o600,
+        });
       } else {
-        writeFileSync(actualConfigPath, EMPTY_CONFIG_JSON, "utf-8");
+        writeFileSync(actualConfigPath, EMPTY_CONFIG_JSON, {
+          encoding: "utf-8",
+          mode: 0o600,
+        });
       }
     }
   } catch {
@@ -937,20 +974,15 @@ export const loadConfig = (
     // Redact sensitive keys before logging.
     const configForLogging = JSON.parse(JSON.stringify(config));
     if (configForLogging.apiKey) {
-      configForLogging.apiKey = `${configForLogging.apiKey.slice(0, 4)}...`;
+      configForLogging.apiKey = "***redacted***";
     }
     if (configForLogging.serpApiKey) {
-      configForLogging.serpApiKey = `${configForLogging.serpApiKey.slice(
-        0,
-        4,
-      )}...`;
+      configForLogging.serpApiKey = "***redacted***";
     }
     if (configForLogging.providers) {
       for (const key in configForLogging.providers) {
         if (configForLogging.providers[key].apiKey) {
-          configForLogging.providers[
-            key
-          ].apiKey = `${configForLogging.providers[key].apiKey.slice(0, 4)}...`;
+          configForLogging.providers[key].apiKey = "***redacted***";
         }
       }
     }
@@ -966,6 +998,15 @@ export const loadConfig = (
 
   return config;
 };
+
+function purgeAlwaysApproved(
+  commands: Array<string> | undefined,
+): Array<string> | undefined {
+  const filtered = (commands ?? []).filter(
+    (k) => !NON_ALWAYSABLE_APPROVAL_KEYS.has(k.trim()),
+  );
+  return filtered.length ? filtered : undefined;
+}
 
 export const saveConfig = (
   config: AppConfig,
@@ -988,7 +1029,7 @@ export const saveConfig = (
 
   const dir = dirname(targetPath);
   if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
   const ext = extname(targetPath).toLowerCase();
@@ -1016,20 +1057,44 @@ export const saveConfig = (
     topK: config.topK,
     maxTokens: config.maxTokens,
     seed: config.seed,
-    stop: (config.stop || []).filter((x: string) => typeof x === 'string' && x.trim().length > 0).length
-      ? (config.stop || []).filter((x: string) => typeof x === 'string' && x.trim().length > 0)
+    stop: (config.stop || []).filter(
+      (x: string) => typeof x === "string" && x.trim().length > 0,
+    ).length
+      ? (config.stop || []).filter(
+          (x: string) => typeof x === "string" && x.trim().length > 0,
+        )
       : undefined,
     presencePenalty: config.presencePenalty,
     frequencyPenalty: config.frequencyPenalty,
     repeatPenalty: config.repeatPenalty,
-    alwaysApprovedCommands: config.alwaysApprovedCommands,
+    // S4: never persist a "always approve" rule for file-mutating tools.
+    alwaysApprovedCommands: purgeAlwaysApproved(config.alwaysApprovedCommands),
     theme: config.theme,
   };
   if (ext === ".yaml" || ext === ".yml") {
-    writeFileSync(targetPath, dumpYaml(configToSave), "utf-8");
+    writeFileSync(targetPath, dumpYaml(configToSave), {
+      encoding: "utf-8",
+      mode: 0o600,
+    });
   } else {
-    writeFileSync(targetPath, JSON.stringify(configToSave, null, 2), "utf-8");
+    writeFileSync(targetPath, JSON.stringify(configToSave, null, 2), {
+      encoding: "utf-8",
+      mode: 0o600,
+    });
+  }
+  try {
+    chmodSync(targetPath, 0o600);
+  } catch {
+    /* ignore */
   }
 
-  writeFileSync(instructionsPath, config.instructions, "utf-8");
+  writeFileSync(instructionsPath, config.instructions, {
+    encoding: "utf-8",
+    mode: 0o600,
+  });
+  try {
+    chmodSync(instructionsPath, 0o600);
+  } catch {
+    /* ignore */
+  }
 };

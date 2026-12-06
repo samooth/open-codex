@@ -134,14 +134,18 @@ export function TerminalChatCommandReview({
   }, [showAlwaysApprove, applyPatch]);
 
   const hunks = React.useMemo(() => {
-    if (!applyPatch) {return [] as Array<string>;}
+    if (!applyPatch) {
+      return [] as Array<string>;
+    }
     const lines = applyPatch.patch.split("\n");
     const out: Array<string> = [];
     let current: Array<string> = [];
     let inHunk = false;
     for (const line of lines) {
       if (line.startsWith("@@")) {
-        if (inHunk && current.length) {out.push(current.join("\n"));}
+        if (inHunk && current.length) {
+          out.push(current.join("\n"));
+        }
         current = [line];
         inHunk = true;
       } else if (line.startsWith("*** ")) {
@@ -154,7 +158,9 @@ export function TerminalChatCommandReview({
         current.push(line);
       }
     }
-    if (inHunk && current.length) {out.push(current.join("\n"));}
+    if (inHunk && current.length) {
+      out.push(current.join("\n"));
+    }
     return out;
   }, [applyPatch]);
 
@@ -164,8 +170,12 @@ export function TerminalChatCommandReview({
   }, [hunks]);
 
   const buildFilteredPatch = React.useCallback(() => {
-    if (!applyPatch) {return "";}
-    if (selectedHunks.size === hunks.length) {return applyPatch.patch;}
+    if (!applyPatch) {
+      return "";
+    }
+    if (selectedHunks.size === hunks.length) {
+      return applyPatch.patch;
+    }
     let result = applyPatch.patch;
     hunks.forEach((h, i) => {
       if (!selectedHunks.has(i)) {
@@ -189,8 +199,11 @@ export function TerminalChatCommandReview({
         } else if (input === " ") {
           setSelectedHunks((prev) => {
             const next = new Set(prev);
-            if (next.has(hunkCursor)) {next.delete(hunkCursor);}
-            else {next.add(hunkCursor);}
+            if (next.has(hunkCursor)) {
+              next.delete(hunkCursor);
+            } else {
+              next.add(hunkCursor);
+            }
             return next;
           });
         } else if (input === "a") {
@@ -274,7 +287,9 @@ export function TerminalChatCommandReview({
         "grep",
         "glob",
       ].includes(baseCmd);
-      if (readOnly) {return { label: "read-only", color: theme.success };}
+      if (readOnly) {
+        return { label: "read-only", color: theme.success };
+      }
     }
     return { label: "⚡ EXECUTES COMMAND", color: theme.warning };
   }, [applyPatch, confirmationPrompt, theme]);

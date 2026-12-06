@@ -7,7 +7,9 @@ import { prefix } from "./system-prompt.js";
 */
 
 // Placeholder for prompt management functions
-export function constructPrompts(history: Array<ChatCompletionMessageParam>): Array<ChatCompletionMessageParam> {
+export function constructPrompts(
+  history: Array<ChatCompletionMessageParam>,
+): Array<ChatCompletionMessageParam> {
   console.log(history);
   throw new Error("Not implemented");
 }

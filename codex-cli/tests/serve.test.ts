@@ -116,15 +116,26 @@ describe("serve mode", () => {
     expect(details.status).toBe(200);
     expect(details.data.id).toBe(id);
 
+    // S1: session directory is confined to the server root.
     const moved = await request(
+      port,
+      "POST",
+      `/session/${id}/move`,
+      { directory: "__move_tmp__" },
+      "test-token",
+    );
+    expect(moved.status).toBe(200);
+    expect(moved.data.directory).toContain("__move_tmp__");
+
+    // escaping the root is rejected
+    const escaped = await request(
       port,
       "POST",
       `/session/${id}/move`,
       { directory: "/tmp" },
       "test-token",
     );
-    expect(moved.status).toBe(200);
-    expect(moved.data.directory).toContain("tmp");
+    expect(escaped.status).toBe(400);
   });
 
   it("deletes session", async () => {
@@ -166,6 +177,37 @@ describe("serve mode", () => {
     );
     expect(patched.status).toBe(200);
     expect(patched.data.temperature).toBe(0.42);
+  });
+
+  it("approvalPolicy in request cannot escalate; server-side only", async () => {
+    const created = await request(
+      port,
+      "POST",
+      "/session",
+      {
+        directory: process.cwd(),
+        approvalPolicy: "full-auto",
+        approvalMode: "full-auto",
+      },
+      "test-token",
+    );
+    expect(created.status).toBe(201);
+    // caller-forced full-auto must NOT win over server-side config
+    expect(created.data.approvalPolicy ?? created.data.approvalMode).not.toBe(
+      "full-auto",
+    );
+    // PATCH /config cannot set approvalMode
+    const patched = await request(
+      port,
+      "PATCH",
+      "/config",
+      { approvalMode: "full-auto", apiKey: "x", baseURL: "http://evil" },
+      "test-token",
+    );
+    expect(patched.status).toBe(200);
+    expect((patched.data as any).approvalMode).not.toBe("full-auto");
+    expect((patched.data as any).apiKey).not.toBe("x");
+    expect((patched.data as any).baseURL).not.toBe("http://evil");
   });
 
   it("model get", async () => {
@@ -354,7 +396,7 @@ describe("serve mode", () => {
       port,
       "POST",
       `/session/${id}/move`,
-      { directory: "/tmp" },
+      { directory: "__x__" },
       "test-token",
     );
     await request(

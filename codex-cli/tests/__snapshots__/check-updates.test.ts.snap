@@ -2,11 +2,11 @@
 
 exports[`Check for updates > should outputs the update message when package is outdated 1`] = `
 "
-   ╭──────────────────────────────────────────────────────────╮
-   │                                                          │
-   │             Update available! 1.0.0 → 2.0.0.             │
-   │   To update, run: npm install -g open-codex to update.   │
-   │                                                          │
-   ╰──────────────────────────────────────────────────────────╯
+   ╭───────────────────────────────────────────────────────────────────╮
+   │                                                                   │
+   │                 Update available! 1.0.0 → 2.0.0.                  │
+   │   To update, run: npm install -g @samooth/open-codex to update.   │
+   │                                                                   │
+   ╰───────────────────────────────────────────────────────────────────╯
 "
 `;

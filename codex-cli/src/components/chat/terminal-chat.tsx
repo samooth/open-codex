@@ -7,8 +7,6 @@ import type { Task } from "../../utils/agent/types.js";
 import type { ColorName } from "chalk";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions/completions.mjs";
 
-
-
 import { ChatErrorBoundary } from "./chat-error-boundary.js";
 import SuggestBar from "./suggest-bar.js";
 import TaskChecklist from "./task-checklist.js";
@@ -78,12 +76,11 @@ export default function TerminalChat({
   fullStdout,
   onShutdown,
 }: Props): React.ReactElement {
-  const { config, setConfig, overlayMode, openOverlay } =
-    useAppContext();
+  const { config, setConfig, overlayMode, openOverlay } = useAppContext();
   const [model, setModel] = useState<string>(config.model);
-  const [prevItems, setPrevItems] = useState<Array<ExtendedChatCompletionMessageParam>>(
-    initialRollout?.items || [],
-  );
+  const [prevItems, setPrevItems] = useState<
+    Array<ExtendedChatCompletionMessageParam>
+  >(initialRollout?.items || []);
   const [items, setItems] = useState<Array<ExtendedChatCompletionMessageParam>>(
     initialRollout?.items || [],
   );
@@ -262,12 +259,28 @@ export default function TerminalChat({
       setPrevItems(compacted as any);
       setItems((prev) => [
         ...prev,
-        { role: "assistant", content: [{ type: "text", text: `Compacted context → ${compacted.length} message(s).` }] } as any,
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "text",
+              text: `Compacted context → ${compacted.length} message(s).`,
+            },
+          ],
+        } as any,
       ]);
     } catch (e) {
       setItems((prev) => [
         ...prev,
-        { role: "assistant", content: [{ type: "text", text: `Compact failed: ${e instanceof Error ? e.message : String(e)}` }] } as any,
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "text",
+              text: `Compact failed: ${e instanceof Error ? e.message : String(e)}`,
+            },
+          ],
+        } as any,
       ]);
     }
   };
@@ -371,7 +384,9 @@ export default function TerminalChat({
   }, [pluginManager, config.skills?.paths]);
 
   useEffect(() => {
-    pluginManager.loadPlugins().catch((e) => log(`Failed to load plugins: ${e}`));
+    pluginManager
+      .loadPlugins()
+      .catch((e) => log(`Failed to load plugins: ${e}`));
     skillManager.loadSkills().catch((e) => log(`Failed to load skills: ${e}`));
   }, [pluginManager, skillManager]);
 
@@ -458,7 +473,9 @@ export default function TerminalChat({
         activeToolArguments?: Record<string, any>,
       ) => {
         if (isLoggingEnabled()) {
-          log(`onPartialUpdate: content=${JSON.stringify(content)}, reasoning=${JSON.stringify(reasoning)}, tool=${activeToolName}`);
+          log(
+            `onPartialUpdate: content=${JSON.stringify(content)}, reasoning=${JSON.stringify(reasoning)}, tool=${activeToolName}`,
+          );
         }
         partialDataRef.current.content = content;
         if (reasoning) {
@@ -511,7 +528,8 @@ export default function TerminalChat({
           const parsedOutput = parseToolCallOutput(item.content as string);
           newItem = {
             ...item,
-            status: parsedOutput.metadata?.exit_code === 0 ? 'success' : 'failure',
+            status:
+              parsedOutput.metadata?.exit_code === 0 ? "success" : "failure",
           } as ExtendedChatCompletionMessageParam;
         } else if (item.role === "assistant" && item.tool_calls) {
           // Mark all tool calls within this assistant message as running initially
@@ -519,7 +537,7 @@ export default function TerminalChat({
             ...item,
             tool_calls: item.tool_calls.map((tc) => ({
               ...tc,
-              status: 'running',
+              status: "running",
             })),
           } as ExtendedChatCompletionMessageParam;
         }
@@ -527,7 +545,9 @@ export default function TerminalChat({
         // Extract code blocks if this is an assistant message
         if (item.role === "assistant") {
           const content = typeof item.content === "string" ? item.content : "";
-          const codeMatches = content.match(/```(?:\w+)?\n([\s\S]*?)(?:```|$)/g);
+          const codeMatches = content.match(
+            /```(?:\w+)?\n([\s\S]*?)(?:```|$)/g,
+          );
           if (codeMatches && codeMatches.length > 0) {
             const last = codeMatches[codeMatches.length - 1]!;
             const code = last
@@ -740,9 +760,13 @@ export default function TerminalChat({
       if (index < welcomeRecentCount) {
         const rollouts = await loadRollouts();
         const target = rollouts[index];
-        if (!target) {return;}
+        if (!target) {
+          return;
+        }
         const data = await loadRollout(target.path);
-        if (!data) {return;}
+        if (!data) {
+          return;
+        }
         const sanitizedItems = [...data.items];
         while (
           sanitizedItems.length > 0 &&
@@ -888,7 +912,9 @@ export default function TerminalChat({
   }, [loading]);
 
   const lastAssistantText = React.useMemo(() => {
-    if (loading || lastTurnEnd === null) {return "";}
+    if (loading || lastTurnEnd === null) {
+      return "";
+    }
     for (let i = items.length - 1; i >= 0; i--) {
       const item = items[i];
       if (item?.role === "assistant") {
@@ -902,7 +928,9 @@ export default function TerminalChat({
               : "";
         return content.trim();
       }
-      if (item?.role === "user") {break;} // turn already consumed by user
+      if (item?.role === "user") {
+        break;
+      } // turn already consumed by user
     }
     return "";
   }, [items, loading, lastTurnEnd]);
@@ -960,223 +988,223 @@ export default function TerminalChat({
   return (
     <ChatErrorBoundary theme={activeTheme} onError={handleRenderError}>
       <Box flexDirection="column">
-      {agent ? (
-        <TerminalMessageHistory
-          batch={lastMessageBatch}
-          groupCounts={groupCounts}
-          items={items}
-          userMsgCount={userMsgCount}
+        {agent ? (
+          <TerminalMessageHistory
+            batch={lastMessageBatch}
+            groupCounts={groupCounts}
+            items={items}
+            userMsgCount={userMsgCount}
+            model={model}
+            confirmationPrompt={confirmationPrompt}
+            submitConfirmation={(
+              decision: ReviewDecision,
+              customDenyMessage?: string,
+              updatedApplyPatch?: ApplyPatchCommand,
+            ) =>
+              submitConfirmation({
+                decision,
+                customDenyMessage,
+                updatedApplyPatch,
+              })
+            }
+            allowAlwaysPatch={config.allowAlwaysPatch}
+            applyPatch={
+              confirmationPrompt
+                ? (requestConfirmation as any)._pendingApplyPatch
+                : undefined
+            }
+            loading={loading}
+            fullStdout={fullStdout}
+            theme={activeTheme}
+            headerProps={{
+              version: CLI_VERSION,
+              PWD,
+              model,
+              approvalPolicy,
+              colorsByPolicy,
+              agent,
+              initialImagePaths,
+              theme: activeTheme,
+            }}
+            streamingMessage={memoizedStreamingMessage}
+            lastFileAccess={lastFileAccess}
+            isActive={overlayMode === "none"}
+            refreshKey={refreshKey}
+            onRefresh={handleRefresh}
+            welcomeProps={{
+              theme: activeTheme,
+              selected: welcomeSelected,
+              gitInfo: gitInfo,
+            }}
+          />
+        ) : (
+          <Box>
+            <Text color="gray">Initializing agent…</Text>
+          </Box>
+        )}
+
+        {tasks.length > 0 && (
+          <Box marginTop={1}>
+            <TaskChecklist tasks={tasks} theme={activeTheme} />
+          </Box>
+        )}
+
+        {showSuggestions && (
+          <SuggestBar
+            suggestions={[
+              "run the tests",
+              "review the changes you made",
+              "commit these changes",
+            ]}
+            theme={activeTheme}
+            onAccept={handleAcceptSuggestion}
+            onDismiss={() => setLastTurnEnd(null)}
+            isActive={overlayMode === "none" && !shellFocused}
+          />
+        )}
+
+        {overlayMode === "none" && agent && (
+          <TerminalChatInput
+            loading={loading}
+            setItems={setItems}
+            isNew={Boolean(items.length === 0)}
+            welcomeItemCount={welcomeItemCount}
+            welcomeSelected={welcomeSelected}
+            setWelcomeSelected={setWelcomeSelected}
+            onWelcomeActivate={handleWelcomeActivate}
+            setPrevItems={setPrevItems}
+            onCompact={handleCompact}
+            confirmationPrompt={confirmationPrompt}
+            openOverlay={() => openOverlay("history")}
+            openHistorySelectOverlay={() => openOverlay("history-select")}
+            openModelOverlay={() => openOverlay("model")}
+            openApprovalOverlay={() => openOverlay("approval")}
+            openMemoryOverlay={() => openOverlay("memory")}
+            openHelpOverlay={() => openOverlay("help")}
+            openConfigOverlay={() => openOverlay("config")}
+            openConnectOverlay={() => openOverlay("connect")}
+            openPromptOverlay={() => openOverlay("prompt")}
+            openPromptsOverlay={() => openOverlay("prompts")}
+            openRecipesOverlay={() => openOverlay("recipes")}
+            openCommandPalette={() => openOverlay("palette")}
+            openCommandHistory={() => openOverlay("commands")}
+            openThemeOverlay={() => openOverlay("theme")}
+            onUndo={handleUndo}
+            onPin={handlePin}
+            onUnpin={handleUnpin}
+            onRefresh={handleRefresh}
+            onShellFocus={setShellFocused}
+            onCopy={() => {
+              if (lastCodeBlock) {
+                clipboard.writeSync(lastCodeBlock);
+                setItems((prev) => [
+                  ...prev,
+                  {
+                    role: "assistant",
+                    content: "📋 Last code block copied to clipboard.",
+                  },
+                ]);
+              }
+            }}
+            interruptAgent={() => {
+              if (!agent) {
+                return;
+              }
+              if (isLoggingEnabled()) {
+                log(
+                  "TerminalChat: interruptAgent invoked – calling agent.cancel()",
+                );
+              }
+              agent.cancel();
+              setLoading(false);
+            }}
+            skillManager={skillManager}
+            active={overlayMode === "none"}
+            partialContent={renderedPartialData.content}
+            partialReasoning={renderedPartialData.reasoning}
+            activeBlockType={renderedPartialData.activeBlockType}
+            activeToolName={renderedPartialData.activeToolName}
+            activeToolArguments={renderedPartialData.activeToolArguments}
+            submitInput={(inputs) => {
+              // If agent is not loading, run immediately. Otherwise, merge into queue.
+              if (!loading) {
+                agent.run(inputs, prevItems);
+              } else {
+                setPromptQueue((prev) => {
+                  if (prev.length === 0) {
+                    return [{ inputs }];
+                  }
+
+                  const existing = prev[0]!;
+                  const updatedInputs = [...existing.inputs];
+                  const nextMsg = inputs[0];
+
+                  // Merge text if both are user messages
+                  if (
+                    nextMsg &&
+                    nextMsg.role === "user" &&
+                    updatedInputs[0]?.role === "user"
+                  ) {
+                    const prevContent =
+                      typeof updatedInputs[0].content === "string"
+                        ? updatedInputs[0].content
+                        : "";
+                    const nextContent =
+                      typeof nextMsg.content === "string"
+                        ? nextMsg.content
+                        : "";
+                    updatedInputs[0] = {
+                      ...updatedInputs[0],
+                      content: prevContent + "\n\n" + nextContent,
+                    };
+                  } else {
+                    updatedInputs.push(...inputs);
+                  }
+
+                  return [{ inputs: updatedInputs }];
+                });
+              }
+              return {};
+            }}
+            awaitingContinueConfirmation={awaitingContinueConfirmation}
+            theme={activeTheme}
+            allFiles={allFiles}
+            isStreamingResponse={!!memoizedStreamingMessage}
+            queuedInputText={queuedInputText}
+            onPopQueuedInput={popQueuedInput}
+            contextLeftPercent={contextLeftPercent}
+            isShellFocused={shellFocused}
+          />
+        )}
+
+        {agent && (
+          <TerminalStatusBar
+            contextLeftPercent={contextLeftPercent}
+            contextSegments={contextSegments}
+            contextHistory={contextHistory}
+            tokenBreakdown={calculateTokenBreakdown(model, items)}
+            sessionId={agent.sessionId}
+            approvalPolicy={approvalPolicy}
+            theme={activeTheme}
+            queuedInputLength={queuedInputText.length}
+            indexingStatus={indexingStatus}
+          />
+        )}
+        <TerminalChatOverlays
           model={model}
-          confirmationPrompt={confirmationPrompt}
-          submitConfirmation={(
-            decision: ReviewDecision,
-            customDenyMessage?: string,
-            updatedApplyPatch?: ApplyPatchCommand,
-          ) =>
-            submitConfirmation({
-              decision,
-              customDenyMessage,
-              updatedApplyPatch,
-            })
-          }
-          allowAlwaysPatch={config.allowAlwaysPatch}
-          applyPatch={
-            confirmationPrompt
-              ? (requestConfirmation as any)._pendingApplyPatch
-              : undefined
-          }
-          loading={loading}
-          fullStdout={fullStdout}
-          theme={activeTheme}
-          headerProps={{
-            version: CLI_VERSION,
-            PWD,
-            model,
-            approvalPolicy,
-            colorsByPolicy,
-            agent,
-            initialImagePaths,
-            theme: activeTheme,
-          }}
-          streamingMessage={memoizedStreamingMessage}
-          lastFileAccess={lastFileAccess}
-          isActive={overlayMode === "none"}
-          refreshKey={refreshKey}
-          onRefresh={handleRefresh}
-          welcomeProps={{
-            theme: activeTheme,
-            selected: welcomeSelected,
-            gitInfo: gitInfo,
-          }}
-        />
-      ) : (
-        <Box>
-          <Text color="gray">Initializing agent…</Text>
-        </Box>
-      )}
-
-      {tasks.length > 0 && (
-        <Box marginTop={1}>
-          <TaskChecklist tasks={tasks} theme={activeTheme} />
-        </Box>
-      )}
-
-      {showSuggestions && (
-        <SuggestBar
-          suggestions={[
-            "run the tests",
-            "review the changes you made",
-            "commit these changes",
-          ]}
-          theme={activeTheme}
-          onAccept={handleAcceptSuggestion}
-          onDismiss={() => setLastTurnEnd(null)}
-          isActive={overlayMode === "none" && !shellFocused}
-        />
-      )}
-
-      {overlayMode === "none" && agent && (
-        <TerminalChatInput
-          loading={loading}
+          setModel={setModel}
+          items={items}
           setItems={setItems}
-          isNew={Boolean(items.length === 0)}
-          welcomeItemCount={welcomeItemCount}
-          welcomeSelected={welcomeSelected}
-          setWelcomeSelected={setWelcomeSelected}
-          onWelcomeActivate={handleWelcomeActivate}
+          prevItems={prevItems}
           setPrevItems={setPrevItems}
-          onCompact={handleCompact}
-          confirmationPrompt={confirmationPrompt}
-          openOverlay={() => openOverlay("history")}
-          openHistorySelectOverlay={() => openOverlay("history-select")}
-          openModelOverlay={() => openOverlay("model")}
-          openApprovalOverlay={() => openOverlay("approval")}
-          openMemoryOverlay={() => openOverlay("memory")}
-          openHelpOverlay={() => openOverlay("help")}
-          openConfigOverlay={() => openOverlay("config")}
-          openConnectOverlay={() => openOverlay("connect")}
-          openPromptOverlay={() => openOverlay("prompt")}
-          openPromptsOverlay={() => openOverlay("prompts")}
-          openRecipesOverlay={() => openOverlay("recipes")}
-          openCommandPalette={() => openOverlay("palette")}
-          openCommandHistory={() => openOverlay("commands")}
-          openThemeOverlay={() => openOverlay("theme")}
-          onUndo={handleUndo}
-          onPin={handlePin}
-          onUnpin={handleUnpin}
-          onRefresh={handleRefresh}
-          onShellFocus={setShellFocused}
-          onCopy={() => {
-            if (lastCodeBlock) {
-              clipboard.writeSync(lastCodeBlock);
-              setItems((prev) => [
-                ...prev,
-                {
-                  role: "assistant",
-                  content: "📋 Last code block copied to clipboard.",
-                },
-              ]);
-            }
-          }}
-          interruptAgent={() => {
-            if (!agent) {
-              return;
-            }
-            if (isLoggingEnabled()) {
-              log(
-                "TerminalChat: interruptAgent invoked – calling agent.cancel()",
-              );
-            }
-            agent.cancel();
-            setLoading(false);
-          }}
-          skillManager={skillManager}
-          active={overlayMode === "none"}
-          partialContent={renderedPartialData.content}
-          partialReasoning={renderedPartialData.reasoning}
-          activeBlockType={renderedPartialData.activeBlockType}
-          activeToolName={renderedPartialData.activeToolName}
-          activeToolArguments={renderedPartialData.activeToolArguments}
-          submitInput={(inputs) => {
-            // If agent is not loading, run immediately. Otherwise, merge into queue.
-            if (!loading) {
-              agent.run(inputs, prevItems);
-            } else {
-              setPromptQueue((prev) => {
-                if (prev.length === 0) {
-                  return [{ inputs }];
-                }
-
-                const existing = prev[0]!;
-                const updatedInputs = [...existing.inputs];
-                const nextMsg = inputs[0];
-
-                // Merge text if both are user messages
-                if (
-                  nextMsg &&
-                  nextMsg.role === "user" &&
-                  updatedInputs[0]?.role === "user"
-                ) {
-                  const prevContent =
-                    typeof updatedInputs[0].content === "string"
-                      ? updatedInputs[0].content
-                      : "";
-                  const nextContent =
-                    typeof nextMsg.content === "string" ? nextMsg.content : "";
-                  updatedInputs[0] = {
-                    ...updatedInputs[0],
-                    content: prevContent + "\n\n" + nextContent,
-                  };
-                } else {
-                  updatedInputs.push(...inputs);
-                }
-
-                return [
-                  { inputs: updatedInputs },
-                ];
-              });
-            }
-            return {};
-          }}
-          awaitingContinueConfirmation={awaitingContinueConfirmation}
-          theme={activeTheme}
-          allFiles={allFiles}
-          isStreamingResponse={!!memoizedStreamingMessage}
-          queuedInputText={queuedInputText}
-          onPopQueuedInput={popQueuedInput}
-          contextLeftPercent={contextLeftPercent}
-          isShellFocused={shellFocused}
-        />
-      )}
-
-      {agent && (
-        <TerminalStatusBar
-          contextLeftPercent={contextLeftPercent}
-          contextSegments={contextSegments}
-          contextHistory={contextHistory}
-          tokenBreakdown={calculateTokenBreakdown(model, items)}
-          sessionId={agent.sessionId}
           approvalPolicy={approvalPolicy}
-          theme={activeTheme}
-          queuedInputLength={queuedInputText.length}
-          indexingStatus={indexingStatus}
+          setApprovalPolicy={setApprovalPolicy}
+          handleUndo={handleUndo}
+          agent={agent}
+          activeTheme={activeTheme}
+          handleRefresh={handleRefresh}
+          setInitialPrompt={setInitialPrompt}
         />
-      )}
-      <TerminalChatOverlays
-        model={model}
-        setModel={setModel}
-        items={items}
-        setItems={setItems}
-        prevItems={prevItems}
-        setPrevItems={setPrevItems}
-        approvalPolicy={approvalPolicy}
-        setApprovalPolicy={setApprovalPolicy}
-        handleUndo={handleUndo}
-        agent={agent}
-        activeTheme={activeTheme}
-        handleRefresh={handleRefresh}
-        setInitialPrompt={setInitialPrompt}
-      />
       </Box>
     </ChatErrorBoundary>
   );

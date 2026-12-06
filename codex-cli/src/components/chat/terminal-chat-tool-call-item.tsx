@@ -18,13 +18,13 @@ export function TerminalChatToolCallCommand({
   applyPatch,
   theme,
   isActive = false,
-  status = 'running',
+  status = "running",
 }: {
   commandForDisplay: string;
   applyPatch?: ApplyPatchCommand;
   theme: Theme;
   isActive?: boolean;
-  status?: 'running' | 'success' | 'failure';
+  status?: "running" | "success" | "failure";
 }): React.ReactElement {
   useTerminalSize();
   const isPatch =
@@ -147,27 +147,28 @@ export function TerminalChatToolCallCommand({
           borderLeftColor={theme.accent}
         >
           <Box gap={1} marginBottom={1}>
-            {status === 'running' ? (
+            {status === "running" ? (
               <Spinner type="dots" />
             ) : (
               <Text
                 bold
                 color={
-                  status === 'success'
+                  status === "success"
                     ? theme.success
-                    : status === 'failure'
+                    : status === "failure"
                       ? theme.error
                       : theme.accent
                 }
               >
-                {status === 'success' ? '✓' : status === 'failure' ? '✗' : '✎'}
+                {status === "success" ? "✓" : status === "failure" ? "✗" : "✎"}
               </Text>
             )}
-            <Text bold
+            <Text
+              bold
               color={
-                status === 'failure'
+                status === "failure"
                   ? theme.error
-                  : status === 'success'
+                  : status === "success"
                     ? theme.success
                     : theme.toolLabel
               }
@@ -293,12 +294,7 @@ export function TerminalChatToolCallCommand({
                       · excluded
                     </Text>
                   )}
-                  {isCollapsed && (
-                    <Text color={theme.dim}>
-                      {" "}
-                      · collapsed
-                    </Text>
-                  )}
+                  {isCollapsed && <Text color={theme.dim}> · collapsed</Text>}
                 </Box>
                 {!isCollapsed && !isExcluded && (
                   <Box marginTop={0} flexDirection="column" paddingLeft={2}>
@@ -399,36 +395,36 @@ export function TerminalChatToolCallCommand({
       borderTop={false}
       borderBottom={false}
       borderLeftColor={
-        status === 'success'
+        status === "success"
           ? theme.success
-          : status === 'failure'
+          : status === "failure"
             ? theme.error
             : theme.warning
       }
     >
       <Box gap={1} marginBottom={1}>
-        {status === 'running' ? (
+        {status === "running" ? (
           <Spinner type="dots" />
         ) : (
           <Text
             bold
             color={
-              status === 'success'
+              status === "success"
                 ? theme.success
-                : status === 'failure'
+                : status === "failure"
                   ? theme.error
                   : theme.warning
             }
           >
-            {status === 'success' ? '✓' : status === 'failure' ? '✗' : '⚡'}
+            {status === "success" ? "✓" : status === "failure" ? "✗" : "⚡"}
           </Text>
         )}
         <Text
           bold
           color={
-            status === 'failure'
+            status === "failure"
               ? theme.error
-              : status === 'success'
+              : status === "success"
                 ? theme.success
                 : theme.toolLabel
           }

@@ -8,7 +8,11 @@ vi.mock("fs/promises");
 
 describe("Session Storage Logic", () => {
   const SESSIONS_ROOT = path.join(os.homedir(), ".open-codex", "sessions");
-  const SESSIONS_INDEX = path.join(os.homedir(), ".open-codex", "sessions.json");
+  const SESSIONS_INDEX = path.join(
+    os.homedir(),
+    ".open-codex",
+    "sessions.json",
+  );
 
   beforeEach(() => {
     vi.clearAllMocks();

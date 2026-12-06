@@ -88,9 +88,8 @@ export default function TerminalChatInputThinking({
   isStreamingResponse?: boolean;
   theme: Theme;
 }) {
-  if (!active) {
-    return null;
-  }
+  // NOTE: hooks must run unconditionally; `!active` is handled after all
+  // hooks below (no early return before hooks -> no rules-of-hooks violation).
   const [dots, setDots] = useState("");
   const [awaitingConfirm, setAwaitingConfirm] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -235,6 +234,11 @@ export default function TerminalChatInputThinking({
     { isActive: active },
   );
 
+  // Conditional render AFTER all hooks.
+  if (!active) {
+    return null;
+  }
+
   return (
     <Box flexDirection="row" gap={2} paddingY={1}>
       <Spinner type="dots" color={theme.thought} />
@@ -252,7 +256,8 @@ export default function TerminalChatInputThinking({
               (
               {Object.entries(activeToolArguments)
                 .map(([k, v]) => `${k}:${JSON.stringify(v)}`)
-                .join(", ") || "no arguments"})
+                .join(", ") || "no arguments"}
+              )
             </Text>
           )}
           <Text dimColor>[ {elapsedSeconds}s ]</Text>
@@ -276,7 +281,6 @@ export default function TerminalChatInputThinking({
             </Text>
           </Box>
         )}
-
 
         {awaitingConfirm && (
           <Text color={theme.warning} bold>

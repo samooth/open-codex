@@ -32,13 +32,16 @@ export interface PluginTool {
  *   })
  */
 export interface PluginModule {
-  (input: unknown, options: Record<string, unknown>): Promise<{
-    tool?: Record<string, PluginTool>;
+  (
+    input: unknown,
+    options: Record<string, unknown>,
+  ): Promise<{
+    "tool"?: Record<string, PluginTool>;
     "experimental.chat.system.transform"?: (
       input: unknown,
       output: { system: Array<ChatCompletionMessageParam> },
     ) => void | Promise<void>;
-    dispose?: () => Promise<void> | void;
+    "dispose"?: () => Promise<void> | void;
   }>;
 }
 
@@ -47,7 +50,10 @@ export class PluginManager {
   private pluginsDir: string;
   private disposeFns: Array<() => Promise<void> | void> = [];
   private systemTransforms: Array<
-    (input: unknown, output: { system: Array<ChatCompletionMessageParam> }) => void | Promise<void>
+    (
+      input: unknown,
+      output: { system: Array<ChatCompletionMessageParam> },
+    ) => void | Promise<void>
   > = [];
 
   constructor() {
@@ -66,12 +72,16 @@ export class PluginManager {
    * Supports both legacy `{ definition, handler }` shape and opencode
    * function shape. Runs dispose hooks in reverse-load order on exit.
    */
-  public async loadPlugins(options?: Record<string, Record<string, unknown>>): Promise<void> {
-    if (!existsSync(this.pluginsDir)) {return;}
+  public async loadPlugins(
+    options?: Record<string, Record<string, unknown>>,
+  ): Promise<void> {
+    if (!existsSync(this.pluginsDir)) {
+      return;
+    }
 
     try {
-      const files = readdirSync(this.pluginsDir).filter((f) =>
-        f.endsWith(".js") || f.endsWith(".ts"),
+      const files = readdirSync(this.pluginsDir).filter(
+        (f) => f.endsWith(".js") || f.endsWith(".ts"),
       );
       for (const file of files) {
         const filePath = join(this.pluginsDir, file);
@@ -86,7 +96,11 @@ export class PluginManager {
 
           // Try opencode function shape first
           if (typeof module.default === "function") {
-            await this.loadFunctionShapePlugin(file, module.default as PluginModule, options);
+            await this.loadFunctionShapePlugin(
+              file,
+              module.default as PluginModule,
+              options,
+            );
             continue;
           }
 
@@ -103,7 +117,9 @@ export class PluginManager {
               log(`Skipping plugin ${file}: Could not determine tool name.`);
             }
           } else {
-            log(`Skipping invalid plugin ${file}: must export default PluginTool or a plugin function`);
+            log(
+              `Skipping invalid plugin ${file}: must export default PluginTool or a plugin function`,
+            );
           }
         } catch (e) {
           log(`Error loading plugin ${file}: ${e}`);
@@ -132,7 +148,9 @@ export class PluginManager {
       }
 
       if (result["experimental.chat.system.transform"]) {
-        this.systemTransforms.push(result["experimental.chat.system.transform"]);
+        this.systemTransforms.push(
+          result["experimental.chat.system.transform"],
+        );
       }
 
       if (result.dispose) {

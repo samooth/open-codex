@@ -1,4 +1,3 @@
-
 import { parseToolCallArguments } from "../src/utils/parsers";
 import { describe, it, expect } from "vitest";
 
@@ -6,13 +5,13 @@ describe("MCP Parameter Passthrough", () => {
   it("should preserve 'url' parameter which is not in the base schema", () => {
     const rawArgs = JSON.stringify({
       url: "http://localhost:3000",
-      handleBeforeUnload: "accept"
+      handleBeforeUnload: "accept",
     });
-    
+
     const result = parseToolCallArguments(rawArgs);
-    
+
     expect(result.success).toBe(true);
-    if (result.success && 'data' in result) {
+    if (result.success && "data" in result) {
       expect(result.data).toHaveProperty("url", "http://localhost:3000");
       expect(result.data).toHaveProperty("handleBeforeUnload", "accept");
     } else {
@@ -23,17 +22,17 @@ describe("MCP Parameter Passthrough", () => {
   it("should preserve 'pageIdx' and other numeric parameters", () => {
     const rawArgs = JSON.stringify({
       pageIdx: 0,
-      someOtherParam: 123
+      someOtherParam: 123,
     });
-    
+
     const result = parseToolCallArguments(rawArgs);
-    
+
     expect(result.success).toBe(true);
-    if (result.success && 'data' in result) {
+    if (result.success && "data" in result) {
       expect(result.data).toHaveProperty("pageIdx", 0);
       expect(result.data).toHaveProperty("someOtherParam", 123);
     } else {
-       throw new Error("Expected result to have 'data' property");
+      throw new Error("Expected result to have 'data' property");
     }
   });
 
@@ -42,13 +41,13 @@ describe("MCP Parameter Passthrough", () => {
     const rawArgs = JSON.stringify({
       command: ["ls"],
       path: "/tmp",
-      newCustomParam: "custom"
+      newCustomParam: "custom",
     });
-    
+
     const result = parseToolCallArguments(rawArgs);
-    
+
     expect(result.success).toBe(true);
-    if (result.success && 'args' in result) {
+    if (result.success && "args" in result) {
       expect(result.args).toHaveProperty("cmd");
       expect(Array.isArray(result.args.cmd)).toBe(true);
       expect(result.args.cmd).toContain("ls");

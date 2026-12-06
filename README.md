@@ -187,12 +187,24 @@ The hardening mechanism Codex uses depends on your OS:
   - Outbound network is _fully blocked_ by default – even if a child process
     tries to `curl` somewhere it will fail.
 
-- **Linux** – there is no sandboxing by default.
-  We recommend using Docker for sandboxing, where Codex launches itself inside a **minimal
-  container image** and mounts your repo _read/write_ at the same path. A
-  custom `iptables`/`ipset` firewall script denies all egress except the
-  OpenAI API. This gives you deterministic, reproducible runs without needing
-  root on the host. You can use the [`run_in_container.sh`](./codex-cli/scripts/run_in_container.sh) script to set up the sandbox.
+- **Linux** – **sandboxed.** (S2) Commands in sandboxed mode are wrapped in a
+  real Linux sandbox; see [`docs/LINUX_SANDBOX.md`](docs/LINUX_SANDBOX.md).
+  - **[bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`)** is
+    preferred: read‑only `/`, only the writable roots (`$PWD`, `$TMPDIR`,
+    `~/.open-codex`, …) re‑mounted read‑write, **network disabled**
+    (`--unshare-all` / `--unshare-net`), fresh `/proc`, `/dev`, tmpfs `/tmp`,
+    `--die-with-parent`, `--new-session`, separate user namespace.
+  - **`unshare`** fallback: user + mount + **net** + pid + ipc + uts isolation
+    + `--map-root-user`. No network; path‑level write confinement requires
+    `bwrap`. If neither tool is installed, Codex **warns loudly and does not
+    pretend a sandbox is active**; `apply_patch`/`edit_file`/`write_file` are
+    still workspace‑confined, but shell commands are not. Install `bubblewrap`
+    (`apt install bubblewrap` / `dnf install bubblewrap`).
+  - `SandboxType.LINUX_LANDLOCK` is now wired (`execWithLinuxSandbox`); no
+    root required. Original Landlock‑native binary is not needed.
+  - For extra defence in depth you can still run Codex inside **Docker**
+    ([`run_in_container.sh`](./codex-cli/scripts/run_in_container.sh),
+    `Dockerfile`, `Dockerfile.serve`, `init_firewall.sh`).
 
 ---
 
@@ -535,7 +547,7 @@ export OLLAMA_API_KEY="your-ollama-api-key-here"
 This is a fork of the original OpenAI Codex CLI project with expanded support for multiple AI providers beyond just OpenAI. The installation package is also different (`open-codex` instead of `@openai/codex`), but the core functionality remains similar.
 
 **How do I stop Codex from touching my repo?**
-Codex always runs in a **sandbox first**. If a proposed command or file change looks suspicious you can simply answer **n** when prompted and nothing happens to your working tree. For extra safety, use the `--dry-run` flag.
+Codex asks before acting, and sandboxed modes (`full-auto`, or any sandboxed command) run inside a **sandbox** (macOS Seatbelt / Linux bubblewrap‑`bwrap`; see [`docs/LINUX_SANDBOX.md`](docs/LINUX_SANDBOX.md)). If a proposed command or file change looks suspicious you can answer **n** when prompted and nothing happens to your working tree. `apply_patch`, `edit_file`, `write_file`, `delete_file` are confined to the workspace root; read‑only + `suggest` still let the agent *read* files. For extra safety, use the `--dry-run` flag.
 
 **Does it work on Windows?**
 Not directly. It requires [Windows Subsystem for Linux (WSL2)](https://learn.microsoft.com/en-us/windows/wsl/install) – Codex has been tested on macOS and Linux with Node ≥ 22.

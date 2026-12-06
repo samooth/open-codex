@@ -12,6 +12,7 @@ import {
   PATCH_PREFIX as _PATCH_PREFIX,
 } from "../../parse-apply-patch.js";
 import { dirname } from "path";
+import { rmdirSync } from "fs";
 
 // -----------------------------------------------------------------------------
 // Types & Models
@@ -802,11 +803,38 @@ export function apply_commit_atomic(
   removeFn: (p: string) => void,
   readFn: (p: string) => string,
   mkdirFn?: (p: string) => void,
+  opts?: {
+    /** Remove an (empty) directory created during apply; for mkdir rollback. */
+    removeDirFn?: (p: string) => void;
+    /** fsync after writing a path; best-effort. */
+    syncFn?: (p: string) => void;
+  },
 ): CommitResult {
   const result: CommitResult = {
     success: false,
     appliedChanges: [],
     backups: {},
+  };
+
+  const removeDirFn = opts?.removeDirFn;
+  const syncFn = opts?.syncFn;
+  // Directories created via mkdirFn during this commit, to roll back.
+  const createdDirs: Array<string> = [];
+  const makeDir = (d: string): void => {
+    if (mkdirFn && d !== ".") {
+      mkdirFn(d);
+      createdDirs.push(d);
+    }
+  };
+  const writeSynced = (p: string, c: string): void => {
+    writeFn(p, c);
+    if (syncFn) {
+      try {
+        syncFn(p);
+      } catch {
+        /* fsync best-effort */
+      }
+    }
   };
 
   const changes = Object.entries(commit.changes);
@@ -864,21 +892,17 @@ export function apply_commit_atomic(
       } else if (change.type === ActionType.ADD) {
         // Ensure directory exists for new files
         const dir = dirname(p);
-        if (mkdirFn && dir !== ".") {
-          mkdirFn(dir);
-        }
-        writeFn(p, change.new_content ?? "");
+        makeDir(dir);
+        writeSynced(p, change.new_content ?? "");
       } else if (change.type === ActionType.UPDATE) {
         if (change.move_path) {
           // Ensure destination directory exists
           const destDir = dirname(change.move_path);
-          if (mkdirFn && destDir !== ".") {
-            mkdirFn(destDir);
-          }
-          writeFn(change.move_path, change.new_content ?? "");
+          makeDir(destDir);
+          writeSynced(change.move_path, change.new_content ?? "");
           removeFn(p);
         } else {
-          writeFn(p, change.new_content ?? "");
+          writeSynced(p, change.new_content ?? "");
         }
       }
       result.appliedChanges.push(p);
@@ -888,6 +912,7 @@ export function apply_commit_atomic(
 
       // Phase 3: Rollback on failure
       rollback_commit(result.backups, writeFn, removeFn);
+      rollback_created_dirs(createdDirs, removeDirFn);
       return result;
     }
   }
@@ -917,6 +942,22 @@ function rollback_commit(
   }
 }
 
+function rollback_created_dirs(
+  dirs: Array<string>,
+  removeDirFn?: (p: string) => void,
+): void {
+  if (!removeDirFn) return;
+  // Remove created dirs deepest-first; ignore non-empty/failures.
+  const sorted = [...dirs].sort((a, b) => b.length - a.length);
+  for (const d of sorted) {
+    try {
+      removeDirFn(d);
+    } catch {
+      /* non-empty or already gone; continue */
+    }
+  }
+}
+
 // Keep old function for backward compatibility, but delegate to atomic version
 export function apply_commit(
   commit: Commit,
@@ -925,30 +966,19 @@ export function apply_commit(
   readFn?: (p: string) => string,
   mkdirFn?: (p: string) => void,
 ): void {
-  if (!readFn) {
-    // Fallback to non-atomic version if no readFn provided
-    for (const [p, change] of Object.entries(commit.changes)) {
-      if (change.type === ActionType.DELETE) {
-        removeFn(p);
-      } else if (change.type === ActionType.ADD) {
-        writeFn(p, change.new_content ?? "");
-      } else if (change.type === ActionType.UPDATE) {
-        if (change.move_path) {
-          writeFn(change.move_path, change.new_content ?? "");
-          removeFn(p);
-        } else {
-          writeFn(p, change.new_content ?? "");
-        }
-      }
-    }
-    return;
-  }
-
+  // Non-atomic fallback removed: always `apply_commit_atomic`. If no `readFn`
+  // is provided, use a throwing reader (treated as "file didn't exist" for
+  // backups inside `apply_commit_atomic`); `apply_commit` is still atomic.
+  const effectiveReadFn: (p: string) => string =
+    readFn ??
+    (() => {
+      throw new Error("no readFn provided");
+    });
   const result = apply_commit_atomic(
     commit,
     writeFn,
     removeFn,
-    readFn,
+    effectiveReadFn,
     mkdirFn,
   );
   if (!result.success) {
@@ -964,6 +994,10 @@ export function process_patch(
   writeFn: (p: string, c: string) => void,
   removeFn: (p: string) => void,
   mkdirFn?: (p: string) => void,
+  opts?: {
+    removeDirFn?: (p: string) => void;
+    syncFn?: (p: string) => void;
+  },
 ): { success: boolean; message: string; details?: any } {
   try {
     const normalized = normalizePatchText(text);
@@ -1008,13 +1042,26 @@ export function process_patch(
 
     const commit = patch_to_commit(patch, orig);
 
-    // Apply atomically with rollback support
+    // Apply atomically with rollback support. `writeFn` in `process_patch`
+    // is the caller's; we add best-effort directory rollback.
     const result = apply_commit_atomic(
       commit,
       writeFn,
       removeFn,
       openFn,
       mkdirFn,
+      {
+        removeDirFn:
+          opts?.removeDirFn ??
+          ((d) => {
+            try {
+              rmdirSync(d);
+            } catch {
+              /* non-empty / not present; ignore */
+            }
+          }),
+        syncFn: opts?.syncFn,
+      },
     );
 
     if (!result.success) {

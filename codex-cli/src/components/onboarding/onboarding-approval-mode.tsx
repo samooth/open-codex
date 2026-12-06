@@ -63,11 +63,13 @@ export function OnboardingApprovalMode({
           onChange={handleSelect}
           options={[
             {
-              label: "Auto-approve file reads, but ask me for edits and commands",
+              label:
+                "Auto-approve file reads, but ask me for edits and commands",
               value: AutoApprovalMode.SUGGEST,
             },
             {
-              label: "Auto-approve file reads and edits, but ask me for commands",
+              label:
+                "Auto-approve file reads and edits, but ask me for commands",
               value: AutoApprovalMode.AUTO_EDIT,
             },
             {

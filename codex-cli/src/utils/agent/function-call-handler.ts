@@ -10,8 +10,7 @@ import path from "node:path";
 import { tools } from "./tool-definitions.js";
 import * as handlers from "./tool-handlers.js";
 import { validateFileSyntax } from "./validate-file.js";
-import { appendFileSync } from "fs";
-
+import { logToolError } from "./tool-error-log.js";
 
 function resolvePatchPath(root: string, p: string): string {
   return path.isAbsolute(p) ? p : path.resolve(root, p);
@@ -208,15 +207,14 @@ export async function handleFunctionCall(
     }
 
     if (!result.success) {
-      try {
-        const provider = ctx.config.provider || "unknown";
-        appendFileSync(
-          "opencodex.error.log",
-          `[${new Date().toISOString()}] Provider: ${provider}, Model: ${ctx.model}\nTool Argument Parsing Failed: ${name}\nArguments: ${rawArguments}\nError: ${result.error}\n\n`,
-        );
-      } catch {
-        /* ignore logging errors */
-      }
+      logToolError({
+        kind: "argument-parsing",
+        name,
+        provider: ctx.config.provider || "unknown",
+        model: ctx.model,
+        rawArguments: rawArguments ?? undefined,
+        error: result.error ?? undefined,
+      });
       return {
         toolOutput: {
           role: "tool",
@@ -272,9 +270,8 @@ export async function handleFunctionCall(
 
       // --- AUTO-CORRECTION LOOP for apply_patch ---
       if (name === TOOL_APPLY_PATCH && (args as any).patch) {
-        const { identify_files_needed, identify_files_added } = await import(
-          "./apply-patch.js"
-        );
+        const { identify_files_needed, identify_files_added } =
+          await import("./apply-patch.js");
         const affectedFiles = [
           ...identify_files_needed((args as any).patch),
           ...identify_files_added((args as any).patch),
@@ -284,7 +281,7 @@ export async function handleFunctionCall(
           ctx.onFileAccess?.(file);
         }
 
-          // Only validate when the patch was actually applied (not on failure or dry-run).
+        // Only validate when the patch was actually applied (not on failure or dry-run).
         if (metadata["exit_code"] === 0 && metadata["dry_run"] !== true) {
           const patchWorkdir =
             typeof (args as any).workdir === "string" && (args as any).workdir
@@ -693,15 +690,15 @@ export async function handleFunctionCall(
       const currentErrorSnippet = outputText.slice(0, 200);
       const isIdenticalError = history.lastError === currentErrorSnippet;
 
-      try {
-        const provider = ctx.config.provider || "unknown";
-        appendFileSync(
-          "opencodex.error.log",
-          `[${new Date().toISOString()}] Provider: ${provider}, Model: ${ctx.model}\nTool Execution Failed: ${name}\nArguments: ${rawArguments}\nExit Code: ${metadata["exit_code"]}\nOutput: ${outputText}\n\n`,
-        );
-      } catch {
-        /* ignore logging errors */
-      }
+      logToolError({
+        kind: "execution",
+        name,
+        provider: ctx.config.provider || "unknown",
+        model: ctx.model,
+        rawArguments: rawArguments ?? undefined,
+        exitCode: metadata["exit_code"],
+        output: outputText,
+      });
 
       toolCallHistory.set(toolCallKey, {
         count: isIdenticalError ? history.count + 1 : 1, // Reset if error changes

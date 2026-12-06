@@ -17,14 +17,15 @@ import {
   loadRollout,
   saveRollout,
   flushRollout,
+  SESSIONS_ROOT,
 } from "./storage/save-rollout.js";
+import { confinePath as confinePathSafe } from "./agent/path-confine.js";
 import { spawnSync } from "node:child_process";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import fs, { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import OpenAI from "openai";
-
 
 interface Session {
   id: string;
@@ -66,6 +67,12 @@ export interface ServeOptions {
   host: string;
   token?: string;
   corsOrigin?: string;
+  /**
+   * S1: opt out of the secure default. Without a `--token`, `serve` normally
+   * requires an ephemeral token. `insecureLocal` keeps the previous
+   * localhost-only, no-token mode (still CSRF/DNS-rebinding protected).
+   */
+  insecureLocal?: boolean;
 }
 
 function sendJson(
@@ -131,13 +138,63 @@ function authorize(
   token: string | undefined,
 ): boolean {
   if (token) {
+    // A Bearer token cannot be set cross-origin without a CORS preflight,
+    // so token mode is not CSRF-prone; remote hosts are permitted.
     const auth = req.headers.authorization ?? "";
     const expected = `Bearer ${token}`;
     const a = Buffer.from(auth);
     const b = Buffer.from(expected);
     return a.length === b.length && timingSafeEqual(a, b);
   }
-  return isLocalAddress(req);
+  // No-token local-only mode: require loopback + same-origin to block
+  // CSRF and DNS-rebinding from a malicious local web page.
+  return isLocalAddress(req) && isSameOriginRequest(req);
+}
+
+function isLoopbackHost(host: string): boolean {
+  // Strip optional port and brackets.
+  let h = host.trim().toLowerCase();
+  if (h.startsWith("[")) {
+    const end = h.indexOf("]");
+    h = end >= 0 ? h.slice(1, end) : h.slice(1);
+  } else {
+    const colon = h.lastIndexOf(":");
+    if (colon >= 0 && /^\d+$/.test(h.slice(colon + 1))) {
+      h = h.slice(0, colon);
+    }
+  }
+  return (
+    h === "localhost" ||
+    h === "127.0.0.1" ||
+    h === "::1" ||
+    h === "::ffff:127.0.0.1" ||
+    h === "0.0.0.0"
+  );
+}
+
+/**
+ * Reject cross-origin / DNS-rebinding requests. Browsers always send `Origin`
+ * on cross-origin requests; `Host` must resolve to a loopback name when no
+ * explicit token is configured. Non-browser clients that send no `Origin` and
+ * a loopback `Host` are unaffected.
+ */
+function isSameOriginRequest(req: http.IncomingMessage): boolean {
+  const host = req.headers.host ?? "";
+  if (host && !isLoopbackHost(host)) {
+    return false;
+  }
+  const origin = req.headers.origin;
+  if (origin && origin !== "null") {
+    try {
+      const u = new URL(origin);
+      if (!isLoopbackHost(u.host)) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function emit(session: Session, type: string, data: unknown): void {
@@ -342,17 +399,33 @@ async function createSession(
   opts: any,
   baseConfig: AppConfig,
 ): Promise<Session> {
-  const directory = opts?.directory
-    ? path.resolve(String(opts.directory))
-    : process.cwd();
+  // S1 hardening: confine the session working directory to the server root.
+  // A request cannot point the agent at `/`, `~/.ssh`, another project, …
+  let directory: string;
+  try {
+    directory = opts?.directory
+      ? confinePath(process.cwd(), String(opts.directory))
+      : process.cwd();
+  } catch {
+    directory = process.cwd();
+  }
   const model = opts?.model ? String(opts.model) : baseConfig.model;
   const provider = opts?.provider ? String(opts.provider) : baseConfig.provider;
   const agent = opts?.agent ? String(opts.agent) : undefined;
+  // S1 hardening: approval policy comes from server-side config ONLY.
+  // A request can NOT escalate itself (previously `approvalPolicy`/
+  // `approvalMode` in the body could force `full-auto`); `approvalMode` is
+  // not patchable via PATCH /config. `full-auto` (if chosen by the operator)
+  // is now backed by the S2 sandbox. Unknown values fall back to `suggest`.
+  const configuredApproval = baseConfig.approvalMode;
   const approvalPolicy =
-    opts?.approvalPolicy ??
-    opts?.approvalMode ??
-    baseConfig.approvalMode ??
-    AutoApprovalMode.FULL_AUTO;
+    configuredApproval === AutoApprovalMode.FULL_AUTO ||
+    configuredApproval === AutoApprovalMode.AUTO_EDIT ||
+    configuredApproval === AutoApprovalMode.SUGGEST
+      ? configuredApproval
+      : // S1: not `full-auto` by default. `full-auto` requires an explicit
+        // server-side `approvalMode` choice AND is backed by the S2 sandbox.
+        AutoApprovalMode.SUGGEST;
 
   const config: AppConfig = {
     ...baseConfig,
@@ -475,7 +548,11 @@ async function createSession(
         // Auto-deny if not answered in time; never hang the run forever.
         const timer = setTimeout(() => {
           if (session.pendingApprovals.delete(approvalId)) {
-            try { resolve({ review: ReviewDecision.NO_CONTINUE }); } catch { /* ignore */ }
+            try {
+              resolve({ review: ReviewDecision.NO_CONTINUE });
+            } catch {
+              /* ignore */
+            }
           }
         }, APPROVAL_TIMEOUT_MS);
         timer.unref?.();
@@ -493,7 +570,9 @@ async function createSession(
     try {
       let data: { items?: any } | null = null;
       if (typeof restoreId === "string" && restoreId.includes("/")) {
-        data = await loadRollout(restoreId);
+        // Only allow restoring rollouts from inside the sessions directory.
+        const confined = confinePath(SESSIONS_ROOT, restoreId);
+        data = await loadRollout(confined);
       } else {
         const rollouts = await loadRollouts();
         const match = rollouts.find((r: any) => r.session?.id === restoreId);
@@ -550,7 +629,9 @@ async function runPromptTask(
           : f && typeof f === "object" && "path" in f
             ? String((f as any).path)
             : "";
-      if (!p) {continue;}
+      if (!p) {
+        continue;
+      }
       if (/\.(png|jpg|jpeg|gif|webp|bmp)$/i.test(p)) {
         imagePaths.push(p);
       } else {
@@ -632,30 +713,119 @@ async function processPromptQueue(session: Session): Promise<void> {
   session.processingPrompts = false;
 }
 
-// Resolve `target` and ensure it stays inside `root` (blocks `..` escapes).
+// Resolve `target` and ensure it stays inside `root` (blocks `..`, absolute,
+// and symlink escapes). Delegates to shared hardened confinePath.
 function confinePath(root: string, target: string): string {
-  const base = path.resolve(root);
-  const resolved = path.resolve(base, target);
-  if (resolved !== base && !resolved.startsWith(base + path.sep)) {
-    throw new Error(`path escapes workspace root: ${target}`);
+  return confinePathSafe(root, target);
+}
+
+// Fields PATCH /config is allowed to mutate. Security-critical keys
+// (apiKey, providers, baseURL, mcpServers, plugins, approvalMode,
+// alwaysApprovedCommands, editorCommand, skills, directory, instructions, …)
+// are intentionally NOT mutable over the API.
+const CONFIG_PATCH_ALLOWLIST = new Set([
+  "model",
+  "modelVariant",
+  "temperature",
+  "topP",
+  "topK",
+  "maxTokens",
+  "seed",
+  "stop",
+  "presencePenalty",
+  "frequencyPenalty",
+  "repeatPenalty",
+  "reasoningEffort",
+  "enableWebSearch",
+  "enableSmartContext",
+  "enableDeepLinter",
+  "enableDeepThinking",
+  "refreshSystemPrompt",
+  "contextSize",
+  "theme",
+]);
+
+function applyConfigPatch(
+  target: Record<string, unknown>,
+  patch: Record<string, unknown>,
+): void {
+  for (const [k, v] of Object.entries(patch)) {
+    if (!CONFIG_PATCH_ALLOWLIST.has(k)) {
+      continue; // silently ignore non-allowlisted / sensitive keys
+    }
+    (target as Record<string, unknown>)[k] = v;
   }
-  return resolved;
 }
 
 // Keys whose values must never be returned over the API.
-const SECRET_KEYS = new Set([
-  "apiKey", "apikey", "api_key", "serpApiKey", "key", "token",
-  "secret", "password", "authorization", "anthropic_api_key",
-]);
+const SECRET_KEYS = new Set(
+  [
+    "apiKey",
+    "apikey",
+    "api_key",
+    "serpApiKey",
+    "key",
+    "token",
+    "secret",
+    "password",
+    "authorization",
+    "anthropic_api_key",
+    "access_token",
+    "refresh_token",
+    "client_secret",
+    "clientsecret",
+    "privateKey",
+    "private_key",
+    "secret_key",
+    "auth",
+    "bearer",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "XAI_API_KEY",
+    "DS_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "HF_API_KEY",
+    "HUGGINGFACE_API_KEY",
+    "OPENROUTER_API_KEY",
+    "OPENCODE_API_KEY",
+    "KILOCODE_API_KEY",
+    "OLLAMA_API_KEY",
+    "SERP_API_KEY",
+    "AZURE_API_KEY",
+  ].map((k) => k.toLowerCase()),
+);
+
+function isSecretKey(k: string): boolean {
+  const lk = k.toLowerCase();
+  if (SECRET_KEYS.has(lk)) return true;
+  return (
+    lk.endsWith("_api_key") ||
+    lk.endsWith("_apikey") ||
+    lk.endsWith("_token") ||
+    lk.endsWith("_secret") ||
+    lk.endsWith("_key") ||
+    lk.endsWith("_password")
+  );
+}
 
 function redactSecrets(value: unknown, depth = 0): unknown {
-  if (depth > 8 || value == null) {return value;}
-  if (Array.isArray(value)) {return value.map((v) => redactSecrets(v, depth + 1));}
+  if (depth > 8 || value == null) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((v) => redactSecrets(v, depth + 1));
+  }
   if (typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (SECRET_KEYS.has(k)) {out[k] = v == null ? v : "***redacted***";}
-      else {out[k] = redactSecrets(v, depth + 1);}
+      if (isSecretKey(k)) {
+        out[k] = v == null ? v : "***redacted***";
+      } else {
+        out[k] = redactSecrets(v, depth + 1);
+      }
     }
     return out;
   }
@@ -663,10 +833,19 @@ function redactSecrets(value: unknown, depth = 0): unknown {
 }
 
 // Settle every pending approval for a session (e.g. on interrupt/terminate/timeout).
-function settlePendingApprovals(session: Session, review: ReviewDecision): void {
+function settlePendingApprovals(
+  session: Session,
+  review: ReviewDecision,
+): void {
   for (const [id, pending] of session.pendingApprovals) {
-    if (pending.timer) {clearTimeout(pending.timer);}
-    try { pending.resolve({ review }); } catch { /* ignore */ }
+    if (pending.timer) {
+      clearTimeout(pending.timer);
+    }
+    try {
+      pending.resolve({ review });
+    } catch {
+      /* ignore */
+    }
     session.pendingApprovals.delete(id);
   }
 }
@@ -675,7 +854,9 @@ function matchSessionPath(
   pathname: string,
 ): { id: string; rest: string } | null {
   const m = pathname.match(/^\/session\/([^/]+)(\/.*)?$/);
-  if (!m) {return null;}
+  if (!m) {
+    return null;
+  }
   return { id: decodeURIComponent(m[1] ?? ""), rest: m[2] ?? "" };
 }
 
@@ -714,10 +895,27 @@ export function createServeServer(options: ServeOptions): http.Server {
     let reqPath = req.url ?? "/";
     let reqMethod = req.method ?? "GET";
     try {
-      res.setHeader(
-        "Access-Control-Allow-Origin",
-        options.corsOrigin || process.env["OPEN_CODEX_CORS_ORIGIN"] || "*",
-      );
+      // CORS: never "*". Reflect an explicitly configured origin, or echo a
+      // loopback Origin; otherwise emit no Access-Control-Allow-Origin.
+      const reqOrigin = req.headers.origin;
+      const configuredOrigin =
+        options.corsOrigin || process.env["OPEN_CODEX_CORS_ORIGIN"];
+      let allowOrigin: string | undefined;
+      if (configuredOrigin) {
+        allowOrigin = configuredOrigin;
+      } else if (reqOrigin && reqOrigin !== "null") {
+        try {
+          if (isLoopbackHost(new URL(reqOrigin).host)) {
+            allowOrigin = reqOrigin;
+          }
+        } catch {
+          allowOrigin = undefined;
+        }
+      }
+      if (allowOrigin) {
+        res.setHeader("Access-Control-Allow-Origin", allowOrigin);
+      }
+      res.setHeader("Vary", "Origin");
       res.setHeader(
         "Access-Control-Allow-Headers",
         "Authorization, Content-Type, Last-Event-ID",
@@ -894,7 +1092,16 @@ export function createServeServer(options: ServeOptions): http.Server {
         if (sm.rest === "/move" && method === "POST") {
           const body = await readBody(req);
           if (body?.directory) {
-            session.directory = path.resolve(String(body.directory));
+            // S1 hardening: stay inside the server root.
+            try {
+              session.directory = confinePath(
+                process.cwd(),
+                String(body.directory),
+              );
+            } catch {
+              sendJson(res, 400, { error: "directory escapes workspace root" });
+              return;
+            }
             emit(session, "session.updated", {
               directory: session.directory,
             });
@@ -975,7 +1182,9 @@ export function createServeServer(options: ServeOptions): http.Server {
           } else if (decision === "no_exit" || decision === "no-exit") {
             review = ReviewDecision.NO_EXIT;
           }
-          if (pending.timer) {clearTimeout(pending.timer);}
+          if (pending.timer) {
+            clearTimeout(pending.timer);
+          }
           pending.resolve({ review });
           session.pendingApprovals.delete(approvalId);
           const payload = {
@@ -1019,11 +1228,13 @@ export function createServeServer(options: ServeOptions): http.Server {
 
         // POST /session/:id/mcp/connect
         if (sm.rest === "/mcp/connect" && method === "POST") {
-          const body = await readBody(req);
+          // S1 hardening: do NOT accept `servers` from the request body.
+          // MCP servers (which spawn `command`/`args` processes) come only
+          // from server-side config. `mcpServers` is not patchable via
+          // PATCH /config. Reconnect existing configured servers.
+          await readBody(req); // drain body, ignore contents
           const servers =
-            body?.servers && typeof body.servers === "object"
-              ? body.servers
-              : (session.config.mcpServers ?? baseConfig.mcpServers ?? {});
+            session.config.mcpServers ?? baseConfig.mcpServers ?? {};
           const mcp = session.agentLoop.getMcpManager();
           try {
             await mcp.connectServers(servers);
@@ -1089,7 +1300,9 @@ export function createServeServer(options: ServeOptions): http.Server {
             writeFileSync(confinePath(cwd, p), c, "utf8");
           const removeFn = (p: string) => {
             const rp = confinePath(cwd, p);
-            if (fs.existsSync(rp)) {unlinkSync(rp);}
+            if (fs.existsSync(rp)) {
+              unlinkSync(rp);
+            }
           };
           const mkdirFn = (d: string) =>
             mkdirSync(confinePath(cwd, d), { recursive: true });
@@ -1120,7 +1333,10 @@ export function createServeServer(options: ServeOptions): http.Server {
           let resolved: string;
           try {
             resolved = confinePath(session.directory, String(p));
-          } catch (err) { sendJson(res, 400, { error: String(err) }); return; }
+          } catch (err) {
+            sendJson(res, 400, { error: String(err) });
+            return;
+          }
           try {
             const dir = path.dirname(resolved);
             if (!fs.existsSync(dir)) {
@@ -1138,24 +1354,35 @@ export function createServeServer(options: ServeOptions): http.Server {
         // POST /session/:id/model
         if (sm.rest === "/model" && method === "POST") {
           const body = await readBody(req);
-          if (body?.model) {session.model = String(body.model);}
-          if (body?.provider) {session.provider = String(body.provider);}
+          if (body?.model) {
+            session.model = String(body.model);
+          }
+          if (body?.provider) {
+            session.provider = String(body.provider);
+          }
           if (body?.variant !== undefined) {
             (session.config as any).modelVariant = String(body.variant);
           }
-          if (body?.temperature !== undefined)
-            {(session.config as any).temperature = body.temperature;}
-          if (body?.topP !== undefined)
-            {(session.config as any).topP = body.topP;}
-          if (body?.maxTokens !== undefined)
-            {(session.config as any).maxTokens = body.maxTokens;}
+          if (body?.temperature !== undefined) {
+            (session.config as any).temperature = body.temperature;
+          }
+          if (body?.topP !== undefined) {
+            (session.config as any).topP = body.topP;
+          }
+          if (body?.maxTokens !== undefined) {
+            (session.config as any).maxTokens = body.maxTokens;
+          }
           session.config.model = session.model;
-          if (session.provider) {session.config.provider = session.provider;}
+          if (session.provider) {
+            session.config.provider = session.provider;
+          }
           // Apply to the live agent loop so subsequent requests actually use
           // the new model/provider and a rebuilt client (not just report it).
           try {
             session.agentLoop.updateConfig(session.config);
-          } catch { /* best effort; reported state already updated */ }
+          } catch {
+            /* best effort; reported state already updated */
+          }
           emit(session, "session.model.changed", {
             model: session.model,
             provider: session.provider,
@@ -1272,7 +1499,7 @@ export function createServeServer(options: ServeOptions): http.Server {
       if (pathname === "/config" && method === "PATCH") {
         const body = await readBody(req);
         if (body && typeof body === "object") {
-          Object.assign(baseConfig, body);
+          applyConfigPatch(baseConfig, body as Record<string, unknown>);
         }
         sendJson(res, 200, redactSecrets(baseConfig));
         return;
@@ -1307,11 +1534,19 @@ export function createServeServer(options: ServeOptions): http.Server {
       // POST /model
       if (pathname === "/model" && method === "POST") {
         const body = await readBody(req);
-        if (body?.model) {currentModel = String(body.model);}
-        if (body?.provider) {currentProvider = String(body.provider);}
-        if (body?.variant !== undefined) {currentVariant = String(body.variant);}
+        if (body?.model) {
+          currentModel = String(body.model);
+        }
+        if (body?.provider) {
+          currentProvider = String(body.provider);
+        }
+        if (body?.variant !== undefined) {
+          currentVariant = String(body.variant);
+        }
         baseConfig.model = currentModel;
-        if (currentProvider) {baseConfig.provider = currentProvider;}
+        if (currentProvider) {
+          baseConfig.provider = currentProvider;
+        }
         (baseConfig as any).modelVariant = currentVariant;
         sendJson(res, 200, {
           model: currentModel,
@@ -1330,7 +1565,9 @@ export function createServeServer(options: ServeOptions): http.Server {
       // POST /agent
       if (pathname === "/agent" && method === "POST") {
         const body = await readBody(req);
-        if (body?.agent) {currentAgent = String(body.agent);}
+        if (body?.agent) {
+          currentAgent = String(body.agent);
+        }
         sendJson(res, 200, { agent: currentAgent });
         return;
       }
@@ -1424,7 +1661,10 @@ export function createServeServer(options: ServeOptions): http.Server {
         let resolved: string;
         try {
           resolved = confinePath(process.cwd(), dir);
-        } catch (err) { sendJson(res, 400, { error: String(err) }); return; }
+        } catch (err) {
+          sendJson(res, 400, { error: String(err) });
+          return;
+        }
         try {
           const entries = fs.readdirSync(resolved, { withFileTypes: true });
           sendJson(
@@ -1450,7 +1690,10 @@ export function createServeServer(options: ServeOptions): http.Server {
         let resolved: string;
         try {
           resolved = confinePath(process.cwd(), p);
-        } catch (err) { sendJson(res, 400, { error: String(err) }); return; }
+        } catch (err) {
+          sendJson(res, 400, { error: String(err) });
+          return;
+        }
         try {
           const content = fs.readFileSync(resolved, "utf8");
           sendJson(res, 200, { path: p, content });
@@ -1471,7 +1714,10 @@ export function createServeServer(options: ServeOptions): http.Server {
         let resolved: string;
         try {
           resolved = confinePath(process.cwd(), String(p));
-        } catch (err) { sendJson(res, 400, { error: String(err) }); return; }
+        } catch (err) {
+          sendJson(res, 400, { error: String(err) });
+          return;
+        }
         try {
           const dir = path.dirname(resolved);
           if (!fs.existsSync(dir)) {
@@ -1503,7 +1749,9 @@ export function createServeServer(options: ServeOptions): http.Server {
           writeFileSync(confinePath(cwd, p), c, "utf8");
         const removeFn = (p: string) => {
           const rp = confinePath(cwd, p);
-          if (fs.existsSync(rp)) {unlinkSync(rp);}
+          if (fs.existsSync(rp)) {
+            unlinkSync(rp);
+          }
         };
         const mkdirFn = (d: string) =>
           mkdirSync(confinePath(cwd, d), { recursive: true });
@@ -1561,12 +1809,29 @@ export function createServeServer(options: ServeOptions): http.Server {
 }
 
 export async function runServeMode(options: ServeOptions): Promise<void> {
-  const server = createServeServer(options);
+  // S1: require authentication. If no `--token` is given, mint an ephemeral
+  // one and print it (it changes every start). `--serve-insecure-local`
+  // (no-token + localhost-only) is an explicit, informed opt-out.
+  let effective: ServeOptions = options;
+  if (!options.token && !options.insecureLocal) {
+    const generated = randomUUID();
+    effective = { ...options, token: generated };
+    // eslint-disable-next-line no-console
+    console.log(
+      `open-codex serve: no --token given; generated ephemeral token: ${generated}`,
+    );
+    // eslint-disable-next-line no-console
+    console.log(
+      `  use: Authorization: Bearer ${generated}` +
+        `   (or re-run with --token <secret>, or --serve-insecure-local)`,
+    );
+  }
+  const server = createServeServer(effective);
   await new Promise<void>(() => {
-    server.listen(options.port, options.host, () => {
+    server.listen(effective.port, effective.host, () => {
       // eslint-disable-next-line no-console
       console.log(
-        `open-codex serve listening on http://${options.host}:${options.port}`,
+        `open-codex serve listening on http://${effective.host}:${effective.port}`,
       );
       // keep running
     });

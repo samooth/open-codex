@@ -88,7 +88,6 @@ vi.mock("../src/utils/agent/log.js", () => ({
 import { AgentLoop } from "../src/utils/agent/agent-loop.js";
 import { PluginManager } from "../src/utils/agent/plugin-manager.js";
 
-
 describe("cancel before first function_call", () => {
   it("clears previous_response_id if no call ids captured", async () => {
     const { _test } = (await import("openai")) as any;

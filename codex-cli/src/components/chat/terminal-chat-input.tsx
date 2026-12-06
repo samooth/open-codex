@@ -1,7 +1,6 @@
 import type { Theme } from "../../utils/theme.js";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions.mjs";
 
-
 import MultilineTextEditor, {
   type MultilineTextEditorHandle,
 } from "./multiline-editor.js";
@@ -59,7 +58,6 @@ const slashCommands = [
 ];
 
 const typeHelpText = `↑↓ history · ctrl+j newline · ctrl+x editor · ctrl+f shell · enter send · /help`;
-
 
 export default function TerminalChatInput({
   isNew,
@@ -194,8 +192,7 @@ export default function TerminalChatInput({
   // Welcome-screen navigation: selection state is owned by the parent so
   // both the input (key handling) and the WelcomeView (rendering) share it.
   const welcomeSelected = welcomeSelectedProp ?? -1;
-  const setWelcomeSelected =
-    setWelcomeSelectedProp ?? (() => {});
+  const setWelcomeSelected = setWelcomeSelectedProp ?? (() => {});
 
   const fileSearchMatch = useMemo(() => {
     return getFileSearchMatch(input);
@@ -573,12 +570,17 @@ export default function TerminalChatInput({
       if (inputValue === "/skills") {
         setInput("");
         const skills = skillManager?.getSkills() ?? [];
-        const lines = skills.length === 0
-          ? "No skills installed. Drop .js/.ts modules into ~/.open-codex/skills/ (or project-local .open-codex/skills/)"
-          : skills.map((s) => {
-              const originLabel = s.origin.replace(process.cwd(), ".").replace(homedir(), "~");
-              return `  • ${s.manifest.name}${s.manifest.description ? ` — ${s.manifest.description}` : ""}  [${originLabel}]`;
-            }).join("\n");
+        const lines =
+          skills.length === 0
+            ? "No skills installed. Drop .js/.ts modules into ~/.open-codex/skills/ (or project-local .open-codex/skills/)"
+            : skills
+                .map((s) => {
+                  const originLabel = s.origin
+                    .replace(process.cwd(), ".")
+                    .replace(homedir(), "~");
+                  return `  • ${s.manifest.name}${s.manifest.description ? ` — ${s.manifest.description}` : ""}  [${originLabel}]`;
+                })
+                .join("\n");
         submitInput([
           {
             role: "user",
@@ -676,12 +678,17 @@ export default function TerminalChatInput({
           process.exit(0);
         }, 60);
         return;
-      } else if (inputValue === "/compact" || inputValue.startsWith("/compact ")) {
+      } else if (
+        inputValue === "/compact" ||
+        inputValue.startsWith("/compact ")
+      ) {
         setInput("");
         const arg = inputValue.slice("/compact".length).trim();
         const keep = arg ? parseInt(arg, 10) : undefined;
         const useSummary = arg.toLowerCase() !== "trim";
-        void Promise.resolve(onCompact?.(Number.isFinite(keep) ? keep : undefined, useSummary));
+        void Promise.resolve(
+          onCompact?.(Number.isFinite(keep) ? keep : undefined, useSummary),
+        );
         return;
       } else if (inputValue === "/clear" || inputValue === "clear") {
         setInput("");
@@ -809,10 +816,7 @@ export default function TerminalChatInput({
         borderBottom={false}
         borderLeftColor={active ? theme.highlight : theme.dim}
       >
-        <Text
-          color={active ? theme.highlight : theme.dim}
-          bold
-        >
+        <Text color={active ? theme.highlight : theme.dim} bold>
           {customInputMode ? "?" : "›"}
         </Text>
         {awaitingContinueConfirmation && !customInputMode ? (
@@ -880,9 +884,7 @@ export default function TerminalChatInput({
                 }}
               />
             </Box>
-            {isShellFocused && (
-              <Text color={theme.warning}>· shell focus</Text>
-            )}
+            {isShellFocused && <Text color={theme.warning}>· shell focus</Text>}
           </Box>
         )}
       </Box>

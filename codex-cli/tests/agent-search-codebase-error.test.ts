@@ -97,10 +97,12 @@ describe("AgentLoop search_codebase error handling", () => {
 
     expect(toolMessage).toBeDefined();
     const toolOutput = JSON.parse(toolMessage![0].content);
-    expect(toolOutput.output).toContain(
-      "Error: search_codebase failed with exit code 127",
-    );
-    expect(toolOutput.output).toContain("rg: not found");
+    // When ripgrep itself is missing/fails with 127, report clearly that
+    // `rg` is required (and surface `ripgrep_missing`).
+    expect(toolOutput.output).toContain("'rg' (ripgrep) is required");
+    expect(
+      toolOutput.metadata?.ripgrep_missing ?? toolOutput.ripgrep_missing,
+    ).toBe(true);
   });
 
   it('returns "No matches found." when rg exit code is 1', async () => {

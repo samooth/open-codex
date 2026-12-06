@@ -22,7 +22,9 @@ import {
 */
 
 // Placeholder for API call functions
-export async function callApi(messages: Array<ChatCompletionMessageParam>): Promise<any> {
+export async function callApi(
+  messages: Array<ChatCompletionMessageParam>,
+): Promise<any> {
   console.log(messages);
   throw new Error("Not implemented");
 }

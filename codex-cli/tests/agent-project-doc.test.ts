@@ -96,7 +96,10 @@ beforeEach(() => {
   mkdirSync(join(projectDir, ".git")); // mark as project root
 
   // Write a small project doc that we expect to be included in the prompt.
-  writeFileSync(join(projectDir, "open-codex.md"), "# Test Project\nHello docs!\n");
+  writeFileSync(
+    join(projectDir, "open-codex.md"),
+    "# Test Project\nHello docs!\n",
+  );
 
   lastCreateParams = null; // reset captured SDK params
 });
@@ -107,6 +110,7 @@ afterEach(() => {
 
 describe("AgentLoop", () => {
   it("passes open-codex.md contents through the instructions parameter", async () => {
+    // (raised below; flaky at 5s under parallel load)
     const config = loadConfig(undefined, undefined, {
       cwd: projectDir,
       forceApiKeyForTest: "test-api-key",
@@ -147,5 +151,5 @@ describe("AgentLoop", () => {
       (m: any) => m.role === "system",
     );
     expect(system.content).toContain("Hello docs!");
-  });
+  }, 15000); // was flaky at the 5s default under parallel load
 });

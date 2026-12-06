@@ -78,7 +78,7 @@ describe("AgentLoop – rate‑limit handling", () => {
       const received: Array<any> = [];
 
       const agent = new AgentLoop({
-      pluginManager: new PluginManager(),
+        pluginManager: new PluginManager(),
         model: "any",
         instructions: "",
         approvalPolicy: { mode: "auto" } as any,

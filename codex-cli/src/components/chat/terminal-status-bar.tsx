@@ -97,9 +97,7 @@ const TerminalStatusBar: React.FC<Props> = ({
             </>
           )}
           <Text color={theme.dim}>{isNarrow ? "m" : "mode"}</Text>
-          <Text color={getPolicyColor(approvalPolicy)}>
-            {approvalPolicy}
-          </Text>
+          <Text color={getPolicyColor(approvalPolicy)}>{approvalPolicy}</Text>
 
           {indexingStatus?.indexing && (
             <>
@@ -112,7 +110,8 @@ const TerminalStatusBar: React.FC<Props> = ({
                     ? ` ${Math.min(
                         100,
                         Math.round(
-                          ((indexingStatus.current || 0) / indexingStatus.total) *
+                          ((indexingStatus.current || 0) /
+                            indexingStatus.total) *
                             100,
                         ),
                       )}% (${indexingStatus.current || 0}/${indexingStatus.total})`
@@ -127,9 +126,7 @@ const TerminalStatusBar: React.FC<Props> = ({
           {queuedInputLength > 0 && !isNarrow && (
             <>
               {separator}
-              <Text color="yellow">
-                queued {queuedInputLength}c
-              </Text>
+              <Text color="yellow">queued {queuedInputLength}c</Text>
             </>
           )}
         </Box>
@@ -139,15 +136,24 @@ const TerminalStatusBar: React.FC<Props> = ({
             <Box gap={1}>
               <Text color={theme.dim}>
                 {isNarrow ? "s" : "sys"}
-                <Text color={theme.assistant}> {String(tokenBreakdown.system)}</Text>
+                <Text color={theme.assistant}>
+                  {" "}
+                  {String(tokenBreakdown.system)}
+                </Text>
               </Text>
               <Text color={theme.dim}>
                 {isNarrow ? "h" : "hist"}
-                <Text color={theme.user}> {String(tokenBreakdown.history)}</Text>
+                <Text color={theme.user}>
+                  {" "}
+                  {String(tokenBreakdown.history)}
+                </Text>
               </Text>
               <Text color={theme.dim}>
                 {isNarrow ? "t" : "tool"}
-                <Text color={theme.highlight}> {String(tokenBreakdown.tools)}</Text>
+                <Text color={theme.highlight}>
+                  {" "}
+                  {String(tokenBreakdown.tools)}
+                </Text>
               </Text>
               <Text color={theme.success} bold>
                 {String(tokenBreakdown.total)}t

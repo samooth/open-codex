@@ -228,10 +228,10 @@ export async function* googleToOpenAiStream(
           {
             delta,
             // Normalize Google `MAX_TOKENS` to OpenAI `length`.
-              finish_reason:
-                candidate?.finishReason?.toUpperCase() === "MAX_TOKENS"
-                  ? "length"
-                  : candidate?.finishReason?.toLowerCase() || null,
+            finish_reason:
+              candidate?.finishReason?.toUpperCase() === "MAX_TOKENS"
+                ? "length"
+                : candidate?.finishReason?.toLowerCase() || null,
             thought_signature: lastThoughtSignature,
           },
         ],

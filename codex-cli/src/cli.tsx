@@ -416,6 +416,10 @@ if (cli.input[0] === "serve") {
     port: (cli.flags.port as number | undefined) ?? 4096,
     host: (cli.flags.host as string | undefined) ?? "127.0.0.1",
     token: cli.flags.token as string | undefined,
+    // S1: explicitly opt out of the secure default (local-only, no token).
+    insecureLocal:
+      Boolean(cli.flags["serve-insecure-local"]) ||
+      Boolean(cli.flags["serveInsecureLocal"]),
   });
   onExit();
   process.exit(0);

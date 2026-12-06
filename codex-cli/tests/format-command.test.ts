@@ -14,8 +14,10 @@ describe("formatCommandForDisplay()", () => {
     expect(formatCommandForDisplay(["echo", "I can't believe this."])).toEqual(
       'echo "I can\'t believe this."',
     );
+    // shell-quote >=1.9 quotes securely: wrap in single quotes, escape
+    // embedded single quotes as '"'"'. Output must not be shell-injectable.
     expect(
       formatCommandForDisplay(["echo", 'So I said, "No ma\'am!"']),
-    ).toEqual('echo "So I said, \\"No ma\'am\\!\\""');
+    ).toEqual("echo 'So I said, \"No ma'\"'\"'am!\"'");
   });
 });

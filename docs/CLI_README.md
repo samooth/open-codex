@@ -246,11 +246,13 @@ Run Open Codex as a headless server for integrations (e.g. Telegram bots, IDEs):
 
 ```bash
 open-codex serve --port 4096 --host 127.0.0.1 --token <secret>
+# no --token → an ephemeral token is generated and printed
+# (localhost-only no-token mode requires explicit `--serve-insecure-local`)
 ```
 
 Endpoints (basic):
 
-- `POST /session` create session `{ directory, model, agent, approvalPolicy, restoreId? }` → `{ id, directory, model }`
+- `POST /session` create session `{ directory, model, agent, restoreId? }` → `{ id, directory, model }`. **`approvalPolicy`/`approvalMode` in the request are ignored** (server-side config only); **`directory` is confined** to the server root.
 - `GET /session` list active sessions, `GET /session/:id`, `DELETE /session/:id`, `POST /session/:id/move`
 - `POST /session/:id/prompt` `{ text, files?, wait? }` run a turn (blocks by default, queued per session)
 - `POST /session/:id/interrupt`, `POST /session/:id/approve` `{ approvalId, decision }`
@@ -262,7 +264,7 @@ Endpoints (basic):
 - `GET|POST /file/list|read|write`, `POST /apply_patch`, `GET /vcs/status|diff`, `POST /session/:id/file/write`, `POST /session/:id/patch`
 - `GET /metrics`, `GET /openapi.json` (also available under `/v1/...`)
 
-All SSE payloads include `sessionID`. Without `--token`, only localhost clients are accepted. Set `OPEN_CODEX_SERVE_LOG=json` for structured request logs and `OPEN_CODEX_CORS_ORIGIN` to configure CORS. A minimal container build is provided in `codex-cli/Dockerfile.serve`.
+All SSE payloads include `sessionID`. Without `--token`, only localhost clients are accepted **and** `Origin`/`Host` must be loopback (CSRF + DNS-rebinding protection); no token cannot be forged cross-origin. `--token` uses `Bearer` + `timingSafeEqual`; token mode allows remote hosts + `OPEN_CODEX_CORS_ORIGIN`. **`--token` is effectively required** (omitted → ephemeral `randomUUID`, printed; `--serve-insecure-local` opts out). **Use `--token`.** CORS is **never `*`**; reflect loopback or `OPEN_CODEX_CORS_ORIGIN`. `PATCH /config` is restricted to a safe allowlist (not `apiKey`, `baseURL`, `providers`, `mcpServers`, `plugins`, `approvalMode`, `alwaysApprovedCommands`, `editorCommand`, `skills`, `instructions`, `directory`, …). `approvalMode` is server-side; `approvalPolicy` can't be escalated per request. `POST /session/:id/move`, `directory`, file/patch endpoints are **confined** to the session/server root. `restoreId`/`POST /session/restore` are confined to `~/.open-codex/sessions`. `mcpServers` can't be injected via `PATCH /config`. `restoreId`… `POST /session/:id/approve` `ReviewDecision.ALWAYS` persisted keys skip prompting but not sandboxing and `apply_patch`/`edit_file`/`write_file`/`delete_file` aren't `always`. `serve` is **not** a sandbox; see `docs/LINUX_SANDBOX.md`. Set `OPEN_CODEX_SERVE_LOG=json`; `OPEN_CODEX_APPROVAL_TIMEOUT_MS`. A minimal container build is provided in `codex-cli/Dockerfile.serve`.
 
 ---
 

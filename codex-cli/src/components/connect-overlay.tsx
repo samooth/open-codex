@@ -32,7 +32,12 @@ const PROVIDER_CATALOG: Array<{
     envKey: "ANTHROPIC_API_KEY",
     needsKey: true,
   },
-  { id: "google", name: "Google (Gemini)", envKey: "GEMINI_API_KEY", needsKey: true },
+  {
+    id: "google",
+    name: "Google (Gemini)",
+    envKey: "GEMINI_API_KEY",
+    needsKey: true,
+  },
   {
     id: "openrouter",
     name: "OpenRouter",
@@ -198,7 +203,8 @@ export default function ConnectOverlay({
         <Box flexDirection="column" gap={1}>
           <Text color={theme.success}>✓ {provider.name} connected</Text>
           <Text color={theme.dim}>
-            Switch models with /model. Keys are stored in ~/.open-codex/config.json.
+            Switch models with /model. Keys are stored in
+            ~/.open-codex/config.json.
           </Text>
         </Box>
       </CenteredOverlay>
@@ -237,7 +243,9 @@ export default function ConnectOverlay({
               value={baseURL}
               onChange={setBaseURL}
               placeholder={
-                provider.id === "ollama" ? "http://localhost:11434/v1" : "(default)"
+                provider.id === "ollama"
+                  ? "http://localhost:11434/v1"
+                  : "(default)"
               }
               focus={!provider.needsKey}
             />
@@ -277,9 +285,7 @@ export default function ConnectOverlay({
               p.status === "connected" ? "configured" : "not configured",
           }))}
           onSelect={(item) => {
-            const selected = catalogWithStatus.find(
-              (p) => p.id === item.value,
-            );
+            const selected = catalogWithStatus.find((p) => p.id === item.value);
             setSelectedProvider(item.value);
             setApiKey("");
             setBaseURL(

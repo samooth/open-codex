@@ -17,12 +17,20 @@ function formatRelativeDate(iso: string): string {
   }
   const diffMs = Date.now() - then;
   const minutes = Math.floor(diffMs / 60_000);
-  if (minutes < 1) {return "now";}
-  if (minutes < 60) {return `${minutes}m`;}
+  if (minutes < 1) {
+    return "now";
+  }
+  if (minutes < 60) {
+    return `${minutes}m`;
+  }
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) {return `${hours}h`;}
+  if (hours < 24) {
+    return `${hours}h`;
+  }
   const days = Math.floor(hours / 24);
-  if (days < 30) {return `${days}d`;}
+  if (days < 30) {
+    return `${days}d`;
+  }
   return `${Math.floor(days / 30)}mo`;
 }
 
@@ -52,7 +60,9 @@ export default function WelcomeView({
   useEffect(() => {
     let cancelled = false;
     loadRollouts().then((rollouts) => {
-      if (cancelled) {return;}
+      if (cancelled) {
+        return;
+      }
       setRecent(
         rollouts.slice(0, 3).map((r) => ({
           id: r.session.id ?? "",
@@ -79,13 +89,9 @@ export default function WelcomeView({
         <Box gap={1} marginBottom={0}>
           <Text color={theme.dim}>repo</Text>
           <Text color={theme.highlight}>{gitInfo.branch}</Text>
-          {gitInfo.dirty && (
-            <Text color={theme.warning}> · dirty</Text>
-          )}
+          {gitInfo.dirty && <Text color={theme.warning}> · dirty</Text>}
           {gitInfo.lastCommit && (
-            <Text color={theme.dim}>
-              {" "}· {gitInfo.lastCommit.slice(0, 60)}
-            </Text>
+            <Text color={theme.dim}> · {gitInfo.lastCommit.slice(0, 60)}</Text>
           )}
         </Box>
       )}
@@ -99,7 +105,10 @@ export default function WelcomeView({
               bold={i === selected}
             >
               {(s.summary || "untitled").slice(0, 24)}
-              <Text color={theme.divider}> {formatRelativeDate(s.timestamp)}</Text>
+              <Text color={theme.divider}>
+                {" "}
+                {formatRelativeDate(s.timestamp)}
+              </Text>
               {i < recent.length - 1 ? " ·" : ""}
             </Text>
           ))}

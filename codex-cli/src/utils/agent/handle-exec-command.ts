@@ -15,8 +15,18 @@ import { canAutoApprove } from "../../approvals.js";
 import { formatCommandForDisplay } from "../../format-command.js";
 import { access } from "fs/promises";
 
-
 // ---------------------------------------------------------------------------
+// Keys that must never become a session-wide or persisted "always approve"
+// rule. (S4) These mutate files; confinement + sandbox reduce risk, but we
+// don't auto-approve arbitrary future mutations.
+const NON_ALWAYSABLE_KEYS = new Set<string>([
+  TOOL_APPLY_PATCH,
+  "edit_file",
+  "write_file",
+  "delete_file",
+  "rm",
+]);
+
 // Session‑level cache of commands that the user has chosen to always approve.
 //
 // The values are derived via `deriveCommandKey()` which intentionally ignores
@@ -39,7 +49,10 @@ const persistedApprovedCommands = new Set<string>();
 export function loadPersistedApprovedCommands(commands: Array<string>): void {
   for (const key of commands) {
     const trimmed = key.trim();
-    if (trimmed) {
+    // S4: never load a persisted "always" for file-mutating tools, even if
+    // an older config.json contains one. (apply_patch/edit_file/write_file/
+    // delete_file/rm are NOT alwaysable; confinement + sandbox still apply.)
+    if (trimmed && !NON_ALWAYSABLE_KEYS.has(trimmed)) {
       persistedApprovedCommands.add(trimmed);
     }
   }
@@ -94,10 +107,12 @@ function deriveCommandKey(cmd: Array<string>): string {
   }
 
   if (first === "bash" && second === "-lc" && third) {
-    // If the command was invoked through `bash -lc "<script>"` we extract the
-    // base program name from the script string.
-    const script = third ?? "";
-    return script.trim().split(/\s+/)[0] || "bash";
+    // If the command was invoked through `bash -lc "<script>"`, key on the
+    // *full* script, NOT just the base program. Persisting only `git` (or
+    // `npm`, `node`, …) would auto-approve every later invocation of that
+    // program — including destructive ones. The approval must match the
+    // exact command the user actually approved.
+    return `bash -lc ${third}`;
   }
 
   // For every other command we use the program name (the first argv element).
@@ -140,15 +155,25 @@ export async function handleExecCommand(
   const key = deriveCommandKey(command);
 
   // 1) If the user has already said "always approve" (this session or a
-  //    persisted rule), skip any policy & never sandbox.
-  if (
-    alwaysApprovedCommands.has(key) ||
-    persistedApprovedCommands.has(key)
-  ) {
+  //    persisted rule), skip *prompting*, but NOT sandboxing and NOT
+  //    apply-patch handling. S4 hardening: an "always" key never implies
+  //    `applyPatch: undefined`, never forces `runInSandbox: false`, and
+  //    `apply_patch` still re-derives + confines its patch.
+  if (alwaysApprovedCommands.has(key) || persistedApprovedCommands.has(key)) {
+    const safety = canAutoApprove(command, policy, [process.cwd()]);
+    if (safety.type === "reject") {
+      return {
+        outputText: "aborted",
+        metadata: { error: "command rejected", reason: safety.reason },
+      };
+    }
+    const applyPatch = safety.applyPatch;
+    const runInSandbox =
+      safety.type === "auto-approve" ? safety.runInSandbox : false;
     return execCommand(
       args,
-      /* applyPatch */ undefined,
-      /* runInSandbox */ false,
+      applyPatch,
+      runInSandbox,
       abortSignal,
       onOutput,
       isFocused,
@@ -271,13 +296,19 @@ export async function handleExecCommand(
 
 function convertSummaryToResult(
   summary: ExecCommandSummary,
-  args?: ExecInput
+  args?: ExecInput,
 ): HandleExecCommandResult {
-  const { stdout, stderr, exitCode, durationMs, workdir, backups, fuzz } = summary;
+  const { stdout, stderr, exitCode, durationMs, workdir, backups, fuzz } =
+    summary;
   let outputText = stdout || stderr;
 
   if (exitCode !== 0 && args) {
-    const suggestion = getActionableSuggestion(args.cmd, exitCode, stdout, stderr);
+    const suggestion = getActionableSuggestion(
+      args.cmd,
+      exitCode,
+      stdout,
+      stderr,
+    );
     if (suggestion) {
       outputText += `\n\n${suggestion}`;
     }
@@ -294,7 +325,6 @@ function convertSummaryToResult(
     },
   };
 }
-
 
 type ExecCommandSummary = {
   stdout: string;
@@ -396,12 +426,23 @@ async function getSandbox(runInSandbox: boolean): Promise<SandboxType> {
     if (process.platform === "darwin") {
       return SandboxType.MACOS_SEATBELT;
     } else if (await isInLinux()) {
-      return SandboxType.NONE;
+      // S2: real Linux sandbox. Prefer bubblewrap; `unshare` fallback;
+      // `execWithLinuxSandbox` warns + degrades honestly if neither exists
+      // (it never silently pretends a sandbox is active).
+      return SandboxType.LINUX_LANDLOCK;
     } else if (process.platform === "win32") {
-      // On Windows, we don't have a sandbox implementation yet, so we fall back to NONE
-      // instead of throwing an error, which would crash the application
+      // P1: no native Windows sandbox. But if WSL2 + bubblewrap are
+      // available, delegate to `execWithLinuxSandbox` inside WSL. Honest
+      // fallback + warning otherwise (never silently pretends sandboxing).
+      const { isWslBwrapAvailable } =
+        await import("./sandbox/linux-sandbox.js");
+      if (await isWslBwrapAvailable()) {
+        return SandboxType.LINUX_LANDLOCK;
+      }
       log(
-        "WARNING: Sandbox was requested but is not available on Windows. Continuing without sandbox.",
+        "WARNING: Sandbox was requested on Windows but no WSL2 + bubblewrap " +
+          "(`wsl.exe ... bwrap`) was found. Continuing WITHOUT sandbox. " +
+          "Use WSL2 + bubblewrap or run inside Docker.",
       );
       return SandboxType.NONE;
     }
@@ -428,24 +469,33 @@ async function askUserPermission(
   /** Caller-returned applyPatch (e.g. hunk-filtered), if any. */
   applyPatch?: ApplyPatchCommand | undefined;
 }> {
-  const confirmation = await getCommandConfirmation(args.cmd, applyPatchCommand);
+  const confirmation = await getCommandConfirmation(
+    args.cmd,
+    applyPatchCommand,
+  );
   const { review: decision, customDenyMessage } = confirmation;
 
   if (decision === ReviewDecision.ALWAYS) {
-    // Persist this command so we won't ask again during this session…
+    // S4 hardening: `apply_patch`, `edit_file`, `write_file`, `delete_file`
+    // are NOT eligible for a persistent/session-wide "always". They keep
+    // being confirmed; confinement + sandbox already limit blast radius, but
+    // we don't auto-approve arbitrary future file mutations.
     const key = deriveCommandKey(args.cmd);
-    alwaysApprovedCommands.add(key);
-    // …and (best-effort) across future sessions via config.json.
-    try {
-      const { loadConfig, saveConfig } = await import("../config.js");
-      const cfg = loadConfig();
-      const existing = new Set(cfg.alwaysApprovedCommands ?? []);
-      if (!existing.has(key)) {
-        existing.add(key);
-        saveConfig({ ...cfg, alwaysApprovedCommands: [...existing] });
+    if (!NON_ALWAYSABLE_KEYS.has(key)) {
+      // Persist this command so we won't ask again during this session…
+      alwaysApprovedCommands.add(key);
+      // …and (best-effort) across future sessions via config.json.
+      try {
+        const { loadConfig, saveConfig } = await import("../config.js");
+        const cfg = loadConfig();
+        const existing = new Set(cfg.alwaysApprovedCommands ?? []);
+        if (!existing.has(key)) {
+          existing.add(key);
+          saveConfig({ ...cfg, alwaysApprovedCommands: [...existing] });
+        }
+      } catch {
+        // Persistence is best-effort; the in-memory rule above still applies.
       }
-    } catch {
-      // Persistence is best-effort; the in-memory rule above still applies.
     }
   }
 
@@ -469,6 +519,8 @@ async function askUserPermission(
   }
   return {
     rejected: null,
-    ...(applyPatchOverride !== undefined ? { applyPatch: applyPatchOverride } : {}),
+    ...(applyPatchOverride !== undefined
+      ? { applyPatch: applyPatchOverride }
+      : {}),
   };
 }

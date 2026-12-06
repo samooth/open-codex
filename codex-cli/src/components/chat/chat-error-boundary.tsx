@@ -56,7 +56,8 @@ export class ChatErrorBoundary extends React.Component<
             </Text>
           )}
           <Text color="gray">
-            (component stack written to debug log; rerun with DEBUG=1 / --enable-source-maps)
+            (component stack written to debug log; rerun with DEBUG=1 /
+            --enable-source-maps)
           </Text>
         </Box>
       );

@@ -58,17 +58,11 @@ const TaskChecklist: React.FC<Props> = ({ tasks, theme }) => {
         </Box>
         <Box gap={1}>
           <Text color={theme.dim}>
-            [
-            <Text color={theme.success}>
-              {"█".repeat(filledDone)}
-            </Text>
+            [<Text color={theme.success}>{"█".repeat(filledDone)}</Text>
             <Text color={theme.highlight}>
               {"▓".repeat(Math.max(0, filled - filledDone))}
             </Text>
-            <Text color={theme.divider}>
-              {"░".repeat(empty)}
-            </Text>
-            ]
+            <Text color={theme.divider}>{"░".repeat(empty)}</Text>]
           </Text>
           <Text
             color={

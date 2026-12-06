@@ -68,7 +68,6 @@ import type { PluginManager } from "./plugin-manager.js";
 
 import { McpManager } from "./mcp-manager.js";
 
-
 /**
  * Remove `<think>`/`<thinking>` blocks (closed or unclosed) from `text`,
  * returning the remaining display text and the extracted inner thoughts.
@@ -81,19 +80,22 @@ export function extractThinkBlocks(text: string): {
   let display = text;
   const closed = /<think(?:ing)?(?:\s[^>]*)?>([\s\S]*?)<\/think(?:ing)?>/gim;
   display = display.replace(closed, (_m, inner: string) => {
-    if (inner && inner.trim()) {thoughts.push(inner.trim());}
+    if (inner && inner.trim()) {
+      thoughts.push(inner.trim());
+    }
     return "";
   });
   // Unclosed trailing block (streaming): capture rest as thought, drop it.
   const open = display.match(/<think(?:ing)?(?:\s[^>]*)?>([\s\S]*)$/im);
   if (open) {
-    if (open[1] && open[1].trim()) {thoughts.push(open[1].trim());}
+    if (open[1] && open[1].trim()) {
+      thoughts.push(open[1].trim());
+    }
     display = display.slice(0, open.index ?? display.length);
   }
   display = display.replace(/<\/think(?:ing)?>/gim, "");
   return { display: display.trim(), thoughts };
 }
-
 
 /** Rough ~4-chars/token estimate for a message list (no tokenizer). */
 export function estimateHistoryTokens(
@@ -101,10 +103,16 @@ export function estimateHistoryTokens(
 ): number {
   let total = 0;
   for (const m of items) {
-    if (typeof m.content === "string") {total += Math.ceil(m.content.length / 4);}
-    else if (Array.isArray(m.content)) {
+    if (typeof m.content === "string") {
+      total += Math.ceil(m.content.length / 4);
+    } else if (Array.isArray(m.content)) {
       for (const part of m.content) {
-        if (part && typeof part === "object" && "text" in part && typeof (part as any).text === "string") {
+        if (
+          part &&
+          typeof part === "object" &&
+          "text" in part &&
+          typeof (part as any).text === "string"
+        ) {
           total += Math.ceil((part as any).text.length / 4);
         } else if (part && typeof part === "object" && "type" in part) {
           total += 8; // non-text part rough overhead
@@ -123,7 +131,6 @@ export function estimateHistoryTokens(
   return total;
 }
 
-
 /**
  * Compact a conversation: keep all system messages, trim others to the last
  * `keep`, and (optionally) replace trimmed history with an LLM summary.
@@ -139,9 +146,13 @@ export async function compactItems(
   const otherItems = items.filter((i) => i.role !== "system");
   const n = Math.max(1, keep);
   const trimmed = otherItems.slice(-n);
-  if (!useSummary) {return [...systemItems, ...trimmed];}
+  if (!useSummary) {
+    return [...systemItems, ...trimmed];
+  }
   const summary = await summarizeForCompaction(config, items);
-  if (!summary) {return [...systemItems, ...trimmed];}
+  if (!summary) {
+    return [...systemItems, ...trimmed];
+  }
   return [
     ...systemItems,
     { role: "assistant", content: `Conversation summary:\n${summary}` },
@@ -153,21 +164,28 @@ async function summarizeForCompaction(
   items: Array<ChatCompletionMessageParam>,
 ): Promise<string | null> {
   try {
-    if (!config.apiKey && config.provider !== "ollama") {return null;}
+    if (!config.apiKey && config.provider !== "ollama") {
+      return null;
+    }
     const client = new OpenAI({
       apiKey: config.apiKey || "none",
       baseURL: config.baseURL,
     });
     const transcript = items
       .map((m) => {
-        const text = typeof m.content === "string"
-          ? m.content
-          : Array.isArray(m.content)
+        const text =
+          typeof m.content === "string"
             ? m.content
-                .map((p: any) => (p && typeof p === "object" && "text" in p ? String(p.text ?? "") : ""))
-                .filter(Boolean)
-                .join("\n")
-            : "";
+            : Array.isArray(m.content)
+              ? m.content
+                  .map((p: any) =>
+                    p && typeof p === "object" && "text" in p
+                      ? String(p.text ?? "")
+                      : "",
+                  )
+                  .filter(Boolean)
+                  .join("\n")
+              : "";
         return `[${m.role}] ${text}`;
       })
       .join("\n")
@@ -176,7 +194,11 @@ async function summarizeForCompaction(
       model: config.model,
       max_tokens: 400,
       messages: [
-        { role: "system", content: "Summarize the conversation concisely, preserving key decisions, files changed, and pending tasks." },
+        {
+          role: "system",
+          content:
+            "Summarize the conversation concisely, preserving key decisions, files changed, and pending tasks.",
+        },
         { role: "user", content: transcript },
       ],
     });
@@ -366,7 +388,10 @@ export class AgentLoop {
     }
   }
 
-  public async searchCode(query: string, limit: number = 5): Promise<Array<any>> {
+  public async searchCode(
+    query: string,
+    limit: number = 5,
+  ): Promise<Array<any>> {
     return this.semanticMemory.search(query, limit);
   }
 
@@ -506,10 +531,14 @@ export class AgentLoop {
     // `contextSize` is a *token* window (CLI `--context-size <tokens>`); reserve
     // headroom for the model's output. Fall back to message-count if unset.
     const size = this.config.contextSize;
-    if (!size || size <= 0) {return undefined;}
+    if (!size || size <= 0) {
+      return undefined;
+    }
     // If `contextSize` is small it was likely intended as message count; only
     // apply token budgeting for clearly-token-sized values.
-    if (size < 512) {return undefined;}
+    if (size < 512) {
+      return undefined;
+    }
     const reserve = this.config.maxTokens ?? 8192;
     return Math.max(1024, size - reserve);
   }
@@ -1113,14 +1142,18 @@ export class AgentLoop {
                   let buffer = "";
                   while (true) {
                     const { done, value } = await reader!.read();
-                    if (done) {break;}
+                    if (done) {
+                      break;
+                    }
                     buffer += decoder.decode(value, { stream: true });
                     const lines = buffer.split("\n");
                     buffer = lines.pop() || "";
                     for (const line of lines) {
                       if (line.startsWith("data: ")) {
                         const data = line.slice(6);
-                        if (data === "[DONE]") {return;}
+                        if (data === "[DONE]") {
+                          return;
+                        }
                         try {
                           yield JSON.parse(data);
                         } catch (e) {
@@ -1256,7 +1289,9 @@ export class AgentLoop {
 
               const openAiResponseApiAsyncIterable = {
                 async *[Symbol.asyncIterator]() {
-                  if (!reader) {return;}
+                  if (!reader) {
+                    return;
+                  }
 
                   // Read the entire response body
                   let buffer = "";
@@ -1273,7 +1308,9 @@ export class AgentLoop {
                       .filter((line) => line.startsWith("data: "));
                     for (const line of lines) {
                       const data = line.slice(6);
-                      if (data === "[DONE]") {continue;}
+                      if (data === "[DONE]") {
+                        continue;
+                      }
                       try {
                         yield JSON.parse(data);
                       } catch (e) {
@@ -1363,12 +1400,15 @@ export class AgentLoop {
 
               const ollamaOptions: any = {};
               if (this.config.provider === "ollama") {
-                if (this.config.topK !== undefined)
-                  {ollamaOptions.top_k = this.config.topK;}
-                if (this.config.repeatPenalty !== undefined)
-                  {ollamaOptions.repeat_penalty = this.config.repeatPenalty;}
-                if (this.config.contextSize !== undefined)
-                  {ollamaOptions.num_ctx = this.config.contextSize;}
+                if (this.config.topK !== undefined) {
+                  ollamaOptions.top_k = this.config.topK;
+                }
+                if (this.config.repeatPenalty !== undefined) {
+                  ollamaOptions.repeat_penalty = this.config.repeatPenalty;
+                }
+                if (this.config.contextSize !== undefined) {
+                  ollamaOptions.num_ctx = this.config.contextSize;
+                }
               }
 
               const mergedExtraBody = { ...extraBody };
@@ -1616,13 +1656,18 @@ export class AgentLoop {
           const finalizeMessage = async (
             msg: Extract<ChatCompletionMessageParam, { role: "assistant" }>,
           ) => {
-            if (messageProcessed) {return;}
+            if (messageProcessed) {
+              return;
+            }
             messageProcessed = true;
 
             // Strip raw <think>/<thinking> blocks from persisted/re-sent
             // content. Models that emit reasoning inline would otherwise have
             // it re-fed to providers; move it to `reasoning_content` instead.
-            if (typeof msg.content === "string" && /<think(?:ing)?\b/i.test(msg.content)) {
+            if (
+              typeof msg.content === "string" &&
+              /<think(?:ing)?\b/i.test(msg.content)
+            ) {
               const { display, thoughts } = extractThinkBlocks(msg.content);
               msg.content = display;
               if (thoughts.length > 0) {
@@ -1667,17 +1712,19 @@ export class AgentLoop {
 
                 // If the snapshot contains task_state, sync it with the UI TaskChecklist
                 if (newSnapshot.task_state && this.onTasksUpdate) {
-                  const tasks: Array<Task> = newSnapshot.task_state.map((line) => {
-                    const status = line.includes("[DONE]")
-                      ? "done"
-                      : line.includes("[IN_PROGRESS]")
-                        ? "in-progress"
-                        : "todo";
-                    const label = line
-                      .replace(/\[(DONE|IN_PROGRESS|TODO)\]/, "")
-                      .trim();
-                    return { label, status };
-                  });
+                  const tasks: Array<Task> = newSnapshot.task_state.map(
+                    (line) => {
+                      const status = line.includes("[DONE]")
+                        ? "done"
+                        : line.includes("[IN_PROGRESS]")
+                          ? "in-progress"
+                          : "todo";
+                      const label = line
+                        .replace(/\[(DONE|IN_PROGRESS|TODO)\]/, "")
+                        .trim();
+                      return { label, status };
+                    },
+                  );
                   this.onTasksUpdate(tasks);
                 }
               }
@@ -2220,5 +2267,4 @@ export class AgentLoop {
       throw err;
     }
   }
-
 }

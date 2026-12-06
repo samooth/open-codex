@@ -13,12 +13,14 @@ import {
 } from "../../parse-apply-patch.js";
 import { SandboxType } from "./sandbox/interface.js";
 import { execWithSeatbelt } from "./sandbox/macos-seatbelt.js";
+import { execWithLinuxSandbox } from "./sandbox/linux-sandbox.js";
 import { exec as rawExec } from "./sandbox/raw-exec.js";
 import { formatCommandForDisplay } from "../../format-command.js";
 import fs from "fs";
 import path from "path";
 import os from "os";
 import { parse, quote } from "shell-quote";
+import { confinePath } from "./path-confine.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000; // 10 seconds
 
@@ -61,7 +63,11 @@ export function exec(
   // until we start persisting and uploading rollouts
 
   const execForSandbox =
-    sandbox === SandboxType.MACOS_SEATBELT ? execWithSeatbelt : rawExec;
+    sandbox === SandboxType.MACOS_SEATBELT
+      ? execWithSeatbelt
+      : sandbox === SandboxType.LINUX_LANDLOCK
+        ? execWithLinuxSandbox
+        : rawExec;
 
   const needsShell = requiresShell(cmd);
 
@@ -170,13 +176,7 @@ export function execApplyPatch(
   // Apply relative to `workdir` (like `exec` cwd for shell), not always
   // process.cwd(). Confine every touched file to that root.
   const root = workdir ? path.resolve(workdir) : process.cwd();
-  const confine = (p: string): string => {
-    const resolved = path.resolve(root, p);
-    if (resolved !== root && !resolved.startsWith(root + path.sep)) {
-      throw new Error(`path escapes workspace root: ${p}`);
-    }
-    return resolved;
-  };
+  const confine = (p: string): string => confinePath(root, p);
   try {
     const result = process_patch(
       finalPatchText,
@@ -184,6 +184,28 @@ export function execApplyPatch(
       (p, c) => fs.writeFileSync(confine(p), c, "utf8"),
       (p) => fs.unlinkSync(confine(p)),
       (p) => fs.mkdirSync(confine(p), { recursive: true }),
+      {
+        removeDirFn: (d) => {
+          try {
+            fs.rmdirSync(confine(d));
+          } catch {
+            /* non-empty / not present; ignore */
+          }
+        },
+        syncFn: (p) => {
+          // fsync file contents to stable storage; best-effort.
+          try {
+            const fd = fs.openSync(confine(p), "r+");
+            try {
+              fs.fsyncSync(fd);
+            } finally {
+              fs.closeSync(fd);
+            }
+          } catch {
+            /* fsync best-effort */
+          }
+        },
+      },
     );
     const details = result.details ?? {};
     return {
@@ -199,8 +221,7 @@ export function execApplyPatch(
       ...(typeof details.fuzz === "number" ? { fuzz: details.fuzz } : {}),
     };
   } catch (error: unknown) {
-    const stderr =
-      error instanceof Error ? error.message : String(error);
+    const stderr = error instanceof Error ? error.message : String(error);
     return {
       stdout: "",
       stderr: stderr,

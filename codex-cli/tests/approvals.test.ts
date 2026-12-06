@@ -69,3 +69,25 @@ describe("Approval Logic", () => {
     });
   });
 });
+
+describe("S4 · persisted always-approve", () => {
+  it("never loads apply_patch/edit_file/write_file/delete_file/rm as always", async () => {
+    const { loadPersistedApprovedCommands, getAlwaysApprovedCommands } =
+      await import("../src/utils/agent/handle-exec-command.js");
+    loadPersistedApprovedCommands([
+      "apply_patch",
+      "edit_file",
+      "write_file",
+      "delete_file",
+      "rm",
+      "git", // safe non-mutating-by-our-list key is allowed
+    ]);
+    const keys = getAlwaysApprovedCommands();
+    expect(keys.has("apply_patch")).toBe(false);
+    expect(keys.has("edit_file")).toBe(false);
+    expect(keys.has("write_file")).toBe(false);
+    expect(keys.has("delete_file")).toBe(false);
+    expect(keys.has("rm")).toBe(false);
+    expect(keys.has("git")).toBe(true);
+  });
+});

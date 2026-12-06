@@ -2,12 +2,11 @@ import type { ApprovalPolicy } from "./approvals";
 import type { AppConfig } from "./utils/config";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions.mjs";
 
-export type MessageStatus = 'running' | 'success' | 'failure';
+export type MessageStatus = "running" | "success" | "failure";
 
-export type ExtendedChatCompletionMessageParam =
-  ChatCompletionMessageParam & {
-    status?: MessageStatus;
-  };
+export type ExtendedChatCompletionMessageParam = ChatCompletionMessageParam & {
+  status?: MessageStatus;
+};
 
 import TerminalChat from "./components/chat/terminal-chat";
 import TerminalChatPastRollout from "./components/chat/terminal-chat-past-rollout";

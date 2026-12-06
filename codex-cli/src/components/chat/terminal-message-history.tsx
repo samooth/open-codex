@@ -70,7 +70,7 @@ const MessageHistory: React.FC<MessageHistoryProps> = ({
   onRefresh,
   welcomeProps,
 }) => {
-    const [messages, _debug, toolCallMap] = useMemo(() => {
+  const [messages, _debug, toolCallMap] = useMemo(() => {
     const map = new Map<string, any>();
     for (const item of items) {
       if (item.role === "assistant" && item.tool_calls) {
@@ -139,14 +139,18 @@ const MessageHistory: React.FC<MessageHistoryProps> = ({
           );
         }}
       </Static>
-      {messages.length === 0 && !streamingMessage && !confirmationPrompt && welcomeProps && (
-        <WelcomeView
-          theme={welcomeProps.theme}
-          selected={welcomeProps.selected}
-          gitInfo={welcomeProps.gitInfo}
-        />
-      )}
-      {streamingMessage && (        <StreamingAssistantResponse
+      {messages.length === 0 &&
+        !streamingMessage &&
+        !confirmationPrompt &&
+        welcomeProps && (
+          <WelcomeView
+            theme={welcomeProps.theme}
+            selected={welcomeProps.selected}
+            gitInfo={welcomeProps.gitInfo}
+          />
+        )}
+      {streamingMessage && (
+        <StreamingAssistantResponse
           message={streamingMessage}
           loading={loading}
           theme={theme}

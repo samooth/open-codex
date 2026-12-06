@@ -1026,7 +1026,9 @@ export const TerminalChatResponseMessage = React.memo(
               .replace(/<state_snapshot>[\s\S]*?<\/state_snapshot>/gim, "")
               .trim();
 
-            if (!cleanThought && !snapshot) {return null;}
+            if (!cleanThought && !snapshot) {
+              return null;
+            }
 
             return (
               <Box

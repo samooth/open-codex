@@ -116,7 +116,7 @@ export async function checkForUpdates(): Promise<void> {
   }
 
   const updateMessage = `To update, run: ${chalk.cyan(
-    "npm install -g open-codex",
+    "npm install -g @samooth/open-codex",
   )} to update.`;
 
   const box = boxen(

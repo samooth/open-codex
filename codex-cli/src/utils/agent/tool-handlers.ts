@@ -10,6 +10,7 @@ import { log } from "./log.js";
 import { extractSymbols } from "./symbol-extractor.js";
 import { validateFileSyntax } from "./validate-file.js";
 import { spawnSync } from "child_process";
+import { confinePath } from "./path-confine.js";
 import {
   existsSync,
   mkdirSync,
@@ -76,9 +77,20 @@ export async function handleReadFile(
       };
     }
 
+    // Confine reads to the workspace root (no `..`/absolute/symlink escape).
+    let fullPath: string;
+    try {
+      fullPath = confinePath(process.cwd(), filePath);
+    } catch (e) {
+      return {
+        outputText: `Error reading file: ${String(e)}`,
+        metadata: { exit_code: 1 },
+      };
+    }
+
     const execResult = await handleExecCommand(
       {
-        cmd: ["cat", filePath],
+        cmd: ["cat", fullPath],
         workdir: process.cwd(),
         timeoutInMillis: 30000,
       },
@@ -92,7 +104,6 @@ export async function handleReadFile(
       return execResult;
     }
 
-    const fullPath = join(process.cwd(), filePath);
     if (!existsSync(fullPath)) {
       return {
         outputText: `Error: File not found: ${filePath}`,
@@ -135,9 +146,20 @@ export async function handleWriteFile(
       };
     }
 
+    // Confine writes to the workspace root (no `..`/absolute/symlink escape).
+    let fullPath: string;
+    try {
+      fullPath = confinePath(process.cwd(), filePath);
+    } catch (e) {
+      return {
+        outputText: `Error writing file: ${String(e)}`,
+        metadata: { exit_code: 1 },
+      };
+    }
+
     const execResult = await handleExecCommand(
       {
-        cmd: ["write_file", filePath],
+        cmd: ["write_file", fullPath],
         workdir: process.cwd(),
         timeoutInMillis: 30000,
       },
@@ -158,7 +180,6 @@ export async function handleWriteFile(
       };
     }
 
-    const fullPath = join(process.cwd(), filePath);
     const parentDir = dirname(fullPath);
 
     // FIXED: Proper directory creation with error handling
@@ -251,7 +272,17 @@ export async function handleEditFile(
       };
     }
 
-    const fullPath = resolve(process.cwd(), filePath);
+    // Confine edits to the workspace root (no `..`/absolute/symlink escape).
+    let fullPath: string;
+    try {
+      fullPath = confinePath(process.cwd(), filePath);
+    } catch (e) {
+      return {
+        outputText: `Error applying edits to ${filePath}: ${String(e)}`,
+        metadata: { exit_code: 1 },
+      };
+    }
+
     if (!existsSync(fullPath)) {
       return {
         outputText: `Error: File not found: ${filePath}`,
@@ -361,7 +392,16 @@ export async function handleReadSymbols(
       };
     }
 
-    const fullPath = resolve(process.cwd(), filePath);
+    let fullPath: string;
+    try {
+      fullPath = confinePath(process.cwd(), filePath);
+    } catch (e) {
+      return {
+        outputText: `Error performing symbol search: ${String(e)}`,
+        metadata: { exit_code: 1 },
+      };
+    }
+
     if (!existsSync(fullPath)) {
       return {
         outputText: `Error: File not found: ${filePath}`,
@@ -568,7 +608,11 @@ export async function handleDeleteFile(
     }
 
     const execResult = await handleExecCommand(
-      { cmd: ["rm", filePath], workdir: process.cwd(), timeoutInMillis: 30000 },
+      {
+        cmd: ["delete_file", filePath],
+        workdir: process.cwd(),
+        timeoutInMillis: 30000,
+      },
       ctx.config,
       ctx.approvalPolicy,
       ctx.getCommandConfirmation,
@@ -586,7 +630,17 @@ export async function handleDeleteFile(
       };
     }
 
-    const fullPath = join(process.cwd(), filePath);
+    // Confine deletes to the workspace root (no `..`/absolute/symlink escape).
+    let fullPath: string;
+    try {
+      fullPath = confinePath(process.cwd(), filePath);
+    } catch (e) {
+      return {
+        outputText: `Error deleting file: ${String(e)}`,
+        metadata: { exit_code: 1 },
+      };
+    }
+
     if (!existsSync(fullPath)) {
       return {
         outputText: `Error: File not found: ${filePath}`,
@@ -596,7 +650,7 @@ export async function handleDeleteFile(
 
     ctx.onFileAccess?.(filePath);
 
-    // Capture backup for /undo
+    // Capture backup for /undo BEFORE deleting.
     let backup: string | null = null;
     try {
       backup = readFileSync(fullPath, "utf-8");
@@ -604,8 +658,8 @@ export async function handleDeleteFile(
       /* ignore */
     }
 
-    const fs = await import("fs");
-    fs.unlinkSync(fullPath);
+    // Single delete, performed here (not via an external `rm`, not twice).
+    unlinkSync(fullPath);
     return {
       outputText: `Successfully deleted ${filePath}`,
       metadata: {
@@ -634,8 +688,22 @@ export async function handleListDirectory(
     const args = JSON.parse(rawArgs);
     const { path: dirPath = "." } = args;
 
+    let confinedDir: string;
+    try {
+      confinedDir = confinePath(process.cwd(), dirPath);
+    } catch (e) {
+      return {
+        outputText: `Error listing directory: ${String(e)}`,
+        metadata: { exit_code: 1 },
+      };
+    }
+
     const execResult = await handleExecCommand(
-      { cmd: ["ls", dirPath], workdir: process.cwd(), timeoutInMillis: 30000 },
+      {
+        cmd: ["ls", confinedDir],
+        workdir: process.cwd(),
+        timeoutInMillis: 30000,
+      },
       ctx.config,
       ctx.approvalPolicy,
       ctx.getCommandConfirmation,
@@ -646,7 +714,7 @@ export async function handleListDirectory(
       return execResult;
     }
 
-    const fullPath = join(process.cwd(), dirPath);
+    const fullPath = confinedDir;
     if (!existsSync(fullPath)) {
       return {
         outputText: `Error: Directory not found: ${dirPath}`,
@@ -1225,9 +1293,19 @@ export async function handleReadFileLines(
       };
     }
 
+    let fullPath: string;
+    try {
+      fullPath = confinePath(process.cwd(), filePath);
+    } catch (e) {
+      return {
+        outputText: `Error reading file: ${String(e)}`,
+        metadata: { exit_code: 1 },
+      };
+    }
+
     const result = await handleExecCommand(
       {
-        cmd: ["cat", filePath, `lines ${start_line}-${end_line}`],
+        cmd: ["cat", fullPath, `lines ${start_line}-${end_line}`],
         workdir: process.cwd(),
         timeoutInMillis: 30000,
       },
@@ -1241,7 +1319,6 @@ export async function handleReadFileLines(
       return result;
     }
 
-    const fullPath = join(process.cwd(), filePath);
     if (!existsSync(fullPath)) {
       return {
         outputText: `Error: File not found: ${filePath}`,
@@ -1288,9 +1365,18 @@ export async function handleListFilesRecursive(
     const args = JSON.parse(rawArgs);
     const { path: startPath = ".", depth = 3 } = args;
 
+    let fullStartPath: string;
+    try {
+      fullStartPath = confinePath(process.cwd(), startPath);
+    } catch (e) {
+      return {
+        outputText: `Error listing files: ${String(e)}`,
+        metadata: { exit_code: 1 },
+      };
+    }
     const result = await handleExecCommand(
       {
-        cmd: ["ls", "-R", startPath],
+        cmd: ["ls", "-R", fullStartPath],
         workdir: process.cwd(),
         timeoutInMillis: 30000,
       },
@@ -1304,7 +1390,6 @@ export async function handleListFilesRecursive(
       return result;
     }
 
-    const fullStartPath = join(process.cwd(), startPath);
     if (!existsSync(fullStartPath)) {
       return {
         outputText: `Error: Path not found: ${startPath}`,

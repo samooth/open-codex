@@ -65,13 +65,17 @@ export function extractReasoningParts(content: string): ReasoningParts {
 
   let displayContent = content.replace(closedThoughtRegex, (_m, thought) => {
     const t = clean(thought);
-    if (t) {thoughts.push(t);}
+    if (t) {
+      thoughts.push(t);
+    }
     return "";
   });
 
   displayContent = displayContent.replace(closedPlanRegex, (_m, plan) => {
     const p = clean(plan);
-    if (p) {plans.push(p);}
+    if (p) {
+      plans.push(p);
+    }
     return "";
   });
 
@@ -137,8 +141,11 @@ export function extractReasoningParts(content: string): ReasoningParts {
   if (unclosedCandidates.length > 0) {
     const first = unclosedCandidates[0]!;
     for (const c of unclosedCandidates) {
-      if (c.type === "thought" && c.content) {thoughts.push(c.content);}
-      else if (c.type === "plan" && c.content) {plans.push(c.content);}
+      if (c.type === "thought" && c.content) {
+        thoughts.push(c.content);
+      } else if (c.type === "plan" && c.content) {
+        plans.push(c.content);
+      }
     }
     if (first.type !== "response") {
       displayContent = displayContent.slice(0, first.index);
