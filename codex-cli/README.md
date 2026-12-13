@@ -187,12 +187,24 @@ The hardening mechanism Codex uses depends on your OS:
   - Outbound network is _fully blocked_ by default – even if a child process
     tries to `curl` somewhere it will fail.
 
-- **Linux** – there is no sandboxing by default.
-  We recommend using Docker for sandboxing, where Codex launches itself inside a **minimal
-  container image** and mounts your repo _read/write_ at the same path. A
-  custom `iptables`/`ipset` firewall script denies all egress except the
-  OpenAI API. This gives you deterministic, reproducible runs without needing
-  root on the host. You can use the [`run_in_container.sh`](./codex-cli/scripts/run_in_container.sh) script to set up the sandbox.
+- **Linux** – **sandboxed.** (S2) Commands in sandboxed mode are wrapped in a
+  real Linux sandbox; see [`docs/LINUX_SANDBOX.md`](docs/LINUX_SANDBOX.md).
+  - **[bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`)** is
+    preferred: read‑only `/`, only the writable roots (`$PWD`, `$TMPDIR`,
+    `~/.open-codex`, …) re‑mounted read‑write, **network disabled**
+    (`--unshare-all` / `--unshare-net`), fresh `/proc`, `/dev`, tmpfs `/tmp`,
+    `--die-with-parent`, `--new-session`, separate user namespace.
+  - **`unshare`** fallback: user + mount + **net** + pid + ipc + uts isolation
+    + `--map-root-user`. No network; path‑level write confinement requires
+    `bwrap`. If neither tool is installed, Codex **warns loudly and does not
+    pretend a sandbox is active**; `apply_patch`/`edit_file`/`write_file` are
+    still workspace‑confined, but shell commands are not. Install `bubblewrap`
+    (`apt install bubblewrap` / `dnf install bubblewrap`).
+  - `SandboxType.LINUX_LANDLOCK` is now wired (`execWithLinuxSandbox`); no
+    root required. Original Landlock‑native binary is not needed.
+  - For extra defence in depth you can still run Codex inside **Docker**
+    ([`run_in_container.sh`](./codex-cli/scripts/run_in_container.sh),
+    `Dockerfile`, `Dockerfile.serve`, `init_firewall.sh`).
 
 ---
 
@@ -255,19 +267,23 @@ open-codex serve --port 4096 --host 127.0.0.1 --token <secret>
 
 Endpoints (basic):
 
-- `POST /session` create session `{ directory, model, agent, approvalPolicy, restoreId? }` → `{ id, directory, model }`
-- `GET /session` list active sessions, `GET /session/:id`, `DELETE /session/:id`, `POST /session/:id/move`
-- `POST /session/:id/prompt` `{ text, files?, wait? }` run a turn (blocks by default, queued per session)
-- `POST /session/:id/interrupt`, `POST /session/:id/approve` `{ approvalId, decision }`
-- `GET /session/:id/events` SSE stream (`permission.asked`, `session.text.*`, `session.tool.*`, `session.step.*`, `session.status`, `session.usage/cost/metrics`, `session.mcp.connected`, `session.idle`, …) with `Last-Event-ID` replay
+- `POST /session` create session `{ title?, directory, model, provider?, agent?, restoreId? }` → `{ id, title, directory, model }`
+- `GET /session` list active sessions (with `title`), `GET /session/:id`, `DELETE /session/:id`, `POST /session/:id/move`, `POST /session/:id/title`, `POST /session/:id/agent`
+- `POST /session/:id/prompt` (alias `/message`) `{ text | parts, files?, wait? }` run a turn (blocks by default, queued per session)
+- `POST /session/:id/interrupt`, `POST /session/:id/approve` `{ approvalId, decision, message? }` (`yes`, `no`, `always`, `no_exit`)
+- `GET /session/:id/events` SSE stream (`permission.asked`, `session.text.*`, `session.reasoning.started/delta/ended`, `session.tool.*`, `session.step.*`, `session.execution.started/succeeded/failed`, `session.status`, `session.usage/cost/metrics`, `session.mcp.connected`, `session.idle`, …) with `Last-Event-ID` replay
 - `POST /session/:id/model` change model/variant/params, `POST /session/:id/compact` `{ keep?, summary? }`
-- `GET /models`, `GET/POST /model`, `GET/PATCH /config`, `GET/POST /agent`
+- `GET /models`, `GET/POST /model`, `GET/PATCH /config`, `GET/POST /agent` (returns `{ agent, agents }`)
 - `GET /sessions/saved`, `POST /session/restore`, `POST /session/:id/save`
 - `GET /session/:id/mcp`, `POST /session/:id/mcp/connect`, `POST /session/:id/mcp/call`
 - `GET|POST /file/list|read|write`, `POST /apply_patch`, `GET /vcs/status|diff`, `POST /session/:id/file/write`, `POST /session/:id/patch`
 - `GET /metrics`, `GET /openapi.json` (also available under `/v1/...`)
 
-All SSE payloads include `sessionID`. Without `--token`, only localhost clients are accepted. Set `OPEN_CODEX_SERVE_LOG=json` for structured request logs and `OPEN_CODEX_CORS_ORIGIN` to configure CORS. A minimal container build is provided in `codex-cli/Dockerfile.serve`.
+Authentication: `Authorization: Bearer <token>` or `Basic` with the token as username/password. All SSE payloads include `sessionID`.
+
+Directories are confined to the workspace root (default: the server's cwd; override with `--workspace-root <dir>`); a session pointing outside is rejected with `400`. Runs are serialized in a single global queue (the agent relies on a process-wide cwd), so concurrent sessions do not execute prompts in parallel.
+
+Without `--token`, `serve` generates an ephemeral token (use `--serve-insecure-local` for localhost-only no-token mode). Set `OPEN_CODEX_SERVE_LOG=json` for structured request logs and `OPEN_CODEX_CORS_ORIGIN` to configure CORS. A minimal container build is provided in `codex-cli/Dockerfile.serve`.
 
 ---
 
@@ -535,7 +551,7 @@ export OLLAMA_API_KEY="your-ollama-api-key-here"
 This is a fork of the original OpenAI Codex CLI project with expanded support for multiple AI providers beyond just OpenAI. The installation package is also different (`open-codex` instead of `@openai/codex`), but the core functionality remains similar.
 
 **How do I stop Codex from touching my repo?**
-Codex always runs in a **sandbox first**. If a proposed command or file change looks suspicious you can simply answer **n** when prompted and nothing happens to your working tree. For extra safety, use the `--dry-run` flag.
+Codex asks before acting, and sandboxed modes (`full-auto`, or any sandboxed command) run inside a **sandbox** (macOS Seatbelt / Linux bubblewrap‑`bwrap`; see [`docs/LINUX_SANDBOX.md`](docs/LINUX_SANDBOX.md)). If a proposed command or file change looks suspicious you can answer **n** when prompted and nothing happens to your working tree. `apply_patch`, `edit_file`, `write_file`, `delete_file` are confined to the workspace root; read‑only + `suggest` still let the agent *read* files. For extra safety, use the `--dry-run` flag.
 
 **Does it work on Windows?**
 Not directly. It requires [Windows Subsystem for Linux (WSL2)](https://learn.microsoft.com/en-us/windows/wsl/install) – Codex has been tested on macOS and Linux with Node ≥ 22.

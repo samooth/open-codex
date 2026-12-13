@@ -120,6 +120,8 @@ const cli = meow(
     --port <number>            Port for the HTTP+SSE server (default: 4096)
     --host <string>            Host/interface to bind (default: 127.0.0.1)
     --token <secret>           Optional Bearer token for authentication
+    --workspace-root <dir>     Root directory sessions/files are confined to
+                               (default: current working directory)
 
   Examples
     $ codex "Write and run a python program that prints ASCII art"
@@ -272,6 +274,11 @@ const cli = meow(
         type: "string",
         description: "Bearer token for serve mode authentication",
       },
+      workspaceRoot: {
+        type: "string",
+        description:
+          "Root directory sessions/files are confined to in serve mode (default: cwd)",
+      },
     },
   },
 );
@@ -416,6 +423,7 @@ if (cli.input[0] === "serve") {
     port: (cli.flags.port as number | undefined) ?? 4096,
     host: (cli.flags.host as string | undefined) ?? "127.0.0.1",
     token: cli.flags.token as string | undefined,
+    workspaceRoot: cli.flags.workspaceRoot as string | undefined,
     // S1: explicitly opt out of the secure default (local-only, no token).
     insecureLocal:
       Boolean(cli.flags["serve-insecure-local"]) ||

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import http from "node:http";
-import { createServeServer } from "../src/utils/serve.js";
+import { createServeServer, extractPromptInput } from "../src/utils/serve.js";
 import { loadConfig } from "../src/utils/config.js";
 
 function request(
@@ -19,7 +19,13 @@ function request(
         method,
         headers: {
           "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(token
+            ? {
+                Authorization: /^Basic\s/i.test(token)
+                  ? token
+                  : `Bearer ${token}`,
+              }
+            : {}),
         },
       },
       (res) => {
@@ -368,6 +374,94 @@ describe("serve mode", () => {
       "test-token",
     );
     expect(res.status).toBe(404);
+  });
+
+  it("rejects a session directory outside the workspace root", async () => {
+    const res = await request(
+      port,
+      "POST",
+      "/session",
+      { directory: "/" },
+      "test-token",
+    );
+    expect(res.status).toBe(400);
+    expect(String(res.data.error)).toContain("escapes workspace root");
+  });
+
+  it("session title is stored and returned", async () => {
+    const created = await request(
+      port,
+      "POST",
+      "/session",
+      { directory: process.cwd(), title: "My session" },
+      "test-token",
+    );
+    expect(created.status).toBe(201);
+    expect(created.data.title).toBe("My session");
+    const id = created.data.id;
+
+    const list = await request(
+      port,
+      "GET",
+      "/session",
+      undefined,
+      "test-token",
+    );
+    expect(list.data.find((s: any) => s.id === id)?.title).toBe("My session");
+
+    const one = await request(
+      port,
+      "GET",
+      `/session/${id}`,
+      undefined,
+      "test-token",
+    );
+    expect(one.data.title).toBe("My session");
+
+    const renamed = await request(
+      port,
+      "POST",
+      `/session/${id}/title`,
+      { title: "Renamed" },
+      "test-token",
+    );
+    expect(renamed.status).toBe(200);
+    expect(renamed.data.title).toBe("Renamed");
+  });
+
+  it("agent endpoint lists available agents", async () => {
+    const got = await request(port, "GET", "/agent", undefined, "test-token");
+    expect(got.status).toBe(200);
+    expect(Array.isArray(got.data.agents)).toBe(true);
+    expect(got.data.agents).toContain("default");
+
+    const set = await request(
+      port,
+      "POST",
+      "/agent",
+      { agent: "coder" },
+      "test-token",
+    );
+    expect(set.data.agent).toBe("coder");
+    expect(set.data.agents).toContain("coder");
+  });
+
+  it("accepts Basic auth with the token as password", async () => {
+    const basic = `Basic ${Buffer.from(":test-token").toString("base64")}`;
+    const res = await request(port, "GET", "/session", undefined, basic);
+    expect(res.status).toBe(200);
+  });
+
+  it("extracts text and files from message parts", () => {
+    const input = extractPromptInput({
+      parts: [
+        { type: "text", text: "hello" },
+        { type: "text", text: "world" },
+        { type: "file", path: "/tmp/a.txt" },
+      ],
+    });
+    expect(input.text).toBe("hello\nworld");
+    expect(input.files).toEqual(["/tmp/a.txt"]);
   });
 
   it("saved sessions endpoint", async () => {

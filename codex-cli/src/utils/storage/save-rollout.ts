@@ -13,8 +13,14 @@ import path from "path";
 export const SESSIONS_ROOT = path.join(os.homedir(), ".open-codex", "sessions");
 const SESSIONS_INDEX = path.join(os.homedir(), ".open-codex", "sessions.json");
 
+export type RolloutMeta = {
+  title?: string;
+  directory?: string;
+};
+
 async function saveRolloutToHomeSessions(
   items: Array<ChatCompletionMessageParam>,
+  meta?: RolloutMeta,
 ): Promise<void> {
   await fs.mkdir(SESSIONS_ROOT, { recursive: true });
 
@@ -55,6 +61,8 @@ async function saveRolloutToHomeSessions(
             instructions,
             model,
             summary,
+            ...(meta?.title ? { title: meta.title } : {}),
+            ...(meta?.directory ? { directory: meta.directory } : {}),
           },
           items,
         },
@@ -69,6 +77,8 @@ async function saveRolloutToHomeSessions(
       model,
       summary,
       instructions,
+      ...(meta?.title ? { title: meta.title } : {}),
+      ...(meta?.directory ? { directory: meta.directory } : {}),
     });
   } catch (error) {
     console.error(`Failed to save rollout to ${filePath}: `, error);
@@ -77,6 +87,7 @@ async function saveRolloutToHomeSessions(
 
 let debounceTimer: NodeJS.Timeout | null = null;
 let pendingItems: Array<ChatCompletionMessageParam> | null = null;
+let pendingMeta: RolloutMeta | undefined;
 
 export async function loadRollouts(): Promise<
   Array<{ path: string; session: any }>
@@ -304,15 +315,20 @@ export async function loadRollout(
   }
 }
 
-export function saveRollout(items: Array<ChatCompletionMessageParam>): void {
+export function saveRollout(
+  items: Array<ChatCompletionMessageParam>,
+  meta?: RolloutMeta,
+): void {
   pendingItems = items;
+  pendingMeta = meta;
   if (debounceTimer) {
     clearTimeout(debounceTimer);
   }
   debounceTimer = setTimeout(() => {
     if (pendingItems) {
-      saveRolloutToHomeSessions(pendingItems).catch(() => {});
+      saveRolloutToHomeSessions(pendingItems, pendingMeta).catch(() => {});
       pendingItems = null;
+      pendingMeta = undefined;
     }
     debounceTimer = null;
   }, 2000);
@@ -327,7 +343,8 @@ export async function flushRollout(): Promise<void> {
     debounceTimer = null;
   }
   if (pendingItems) {
-    await saveRolloutToHomeSessions(pendingItems);
+    await saveRolloutToHomeSessions(pendingItems, pendingMeta);
     pendingItems = null;
+    pendingMeta = undefined;
   }
 }

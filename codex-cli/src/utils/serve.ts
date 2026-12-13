@@ -24,11 +24,13 @@ import { spawnSync } from "node:child_process";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import fs, { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import OpenAI from "openai";
 
 interface Session {
   id: string;
+  title: string;
   directory: string;
   model: string;
   provider?: string;
@@ -67,6 +69,12 @@ export interface ServeOptions {
   host: string;
   token?: string;
   corsOrigin?: string;
+  /**
+   * Root directory that sessions and file/patch endpoints are confined to.
+   * Defaults to the server's working directory; set it to the common root of
+   * your repositories when serving several projects.
+   */
+  workspaceRoot?: string;
   /**
    * S1: opt out of the secure default. Without a `--token`, `serve` normally
    * requires an ephemeral token. `insecureLocal` keeps the previous
@@ -141,10 +149,25 @@ function authorize(
     // A Bearer token cannot be set cross-origin without a CORS preflight,
     // so token mode is not CSRF-prone; remote hosts are permitted.
     const auth = req.headers.authorization ?? "";
-    const expected = `Bearer ${token}`;
-    const a = Buffer.from(auth);
-    const b = Buffer.from(expected);
-    return a.length === b.length && timingSafeEqual(a, b);
+    const matches = (value: string): boolean => {
+      const a = Buffer.from(value);
+      const b = Buffer.from(token);
+      return a.length === b.length && timingSafeEqual(a, b);
+    };
+    if (matches(auth.replace(/^Bearer\s+/i, ""))) {
+      return true;
+    }
+    // Compatibility: some clients (e.g. opencodegram) send Basic auth.
+    // Accept the token as either the username or the password.
+    const basic = auth.match(/^Basic\s+(.+)$/i);
+    if (basic) {
+      const decoded = Buffer.from(basic[1] ?? "", "base64").toString("utf8");
+      const sep = decoded.indexOf(":");
+      const user = sep >= 0 ? decoded.slice(0, sep) : decoded;
+      const pass = sep >= 0 ? decoded.slice(sep + 1) : "";
+      return matches(user) || matches(pass);
+    }
+    return false;
   }
   // No-token local-only mode: require loopback + same-origin to block
   // CSRF and DNS-rebinding from a malicious local web page.
@@ -217,6 +240,29 @@ function emit(session: Session, type: string, data: unknown): void {
   }
 }
 
+export function extractPromptInput(body: any): {
+  text: string;
+  files: unknown;
+} {
+  const parts = Array.isArray(body?.parts) ? body.parts : [];
+  const partsText = parts
+    .map((p: any) =>
+      typeof p === "string" ? p : (p?.text ?? p?.content ?? ""),
+    )
+    .filter(Boolean)
+    .join("\n");
+  const partFiles = parts
+    .map((p: any) =>
+      p && typeof p === "object" ? (p.path ?? p.filename) : undefined,
+    )
+    .filter(Boolean);
+  const files = body?.files ?? (partFiles.length > 0 ? partFiles : undefined);
+  return {
+    text: String(body?.text ?? body?.prompt ?? partsText ?? ""),
+    files,
+  };
+}
+
 function parseToolArguments(raw: unknown): unknown {
   if (typeof raw !== "string") {
     return raw;
@@ -225,6 +271,13 @@ function parseToolArguments(raw: unknown): unknown {
     return JSON.parse(raw);
   } catch {
     return raw;
+  }
+}
+
+function endReasoning(session: Session): void {
+  if (session.reasoningStarted) {
+    session.reasoningStarted = false;
+    emit(session, "session.reasoning.ended", {});
   }
 }
 
@@ -238,6 +291,7 @@ function handlePartial(
   if (typeof content === "string") {
     if (content.length > 0) {
       if (!session.textStarted) {
+        endReasoning(session);
         session.textStarted = true;
         emit(session, "session.text.started", {});
       }
@@ -266,6 +320,7 @@ function handlePartial(
 
   if (activeToolName) {
     if (activeToolName !== session.currentTool) {
+      endReasoning(session);
       session.currentTool = activeToolName;
       const payload = {
         name: activeToolName,
@@ -347,6 +402,7 @@ function handleLoading(session: Session, loading: boolean): void {
   if (loading) {
     emit(session, "session.step.started", {});
   } else {
+    endReasoning(session);
     emit(session, "session.step.ended", {});
   }
 }
@@ -398,20 +454,23 @@ async function summarizeItems(
 async function createSession(
   opts: any,
   baseConfig: AppConfig,
+  workspaceRoot: string = process.cwd(),
 ): Promise<Session> {
-  // S1 hardening: confine the session working directory to the server root.
+  // S1 hardening: confine the session working directory to the workspace root.
   // A request cannot point the agent at `/`, `~/.ssh`, another project, …
-  let directory: string;
-  try {
-    directory = opts?.directory
-      ? confinePath(process.cwd(), String(opts.directory))
-      : process.cwd();
-  } catch {
-    directory = process.cwd();
-  }
+  // Unlike before, an escaping directory is a hard error instead of silently
+  // falling back to the server's cwd (which hid misconfiguration).
+  const directory = opts?.directory
+    ? confinePath(workspaceRoot, String(opts.directory))
+    : workspaceRoot;
   const model = opts?.model ? String(opts.model) : baseConfig.model;
   const provider = opts?.provider ? String(opts.provider) : baseConfig.provider;
   const agent = opts?.agent ? String(opts.agent) : undefined;
+  // opencodegram and other clients label sessions by title; fall back to the
+  // directory name when none is provided.
+  const title = opts?.title
+    ? String(opts.title)
+    : path.basename(directory) || directory;
   // S1 hardening: approval policy comes from server-side config ONLY.
   // A request can NOT escalate itself (previously `approvalPolicy`/
   // `approvalMode` in the body could force `full-auto`); `approvalMode` is
@@ -445,6 +504,7 @@ async function createSession(
 
   const session: Session = {
     id: randomUUID(),
+    title,
     directory,
     model,
     provider,
@@ -583,6 +643,9 @@ async function createSession(
       if (data && Array.isArray(data.items)) {
         session.items = data.items;
       }
+      if (data && (data as any).session?.title) {
+        session.title = String((data as any).session.title);
+      }
     } catch {
       // ignore restore errors
     }
@@ -614,6 +677,7 @@ async function runPromptTask(
 
   session.running = true;
   emit(session, "session.status", { status: "busy" });
+  emit(session, "session.execution.started", {});
   session.textStarted = false;
   session.reasoningStarted = false;
   session.prevText = "";
@@ -632,18 +696,23 @@ async function runPromptTask(
       if (!p) {
         continue;
       }
-      if (/\.(png|jpg|jpeg|gif|webp|bmp)$/i.test(p)) {
-        imagePaths.push(p);
-      } else {
+      try {
+        // Attachments may live in the session directory or in the OS temp
+        // directory (bots write uploads there), never anywhere else.
+        let resolved: string;
         try {
-          const resolved = path.isAbsolute(p)
-            ? p
-            : path.resolve(session.directory, p);
+          resolved = confinePath(session.directory, p);
+        } catch {
+          resolved = confinePath(os.tmpdir(), p);
+        }
+        if (/\.(png|jpg|jpeg|gif|webp|bmp)$/i.test(p)) {
+          imagePaths.push(resolved);
+        } else {
           const content = fs.readFileSync(resolved, "utf8");
           promptText += `\n\n--- ${p} ---\n${content}\n---`;
-        } catch {
-          // ignore unreadable files
         }
+      } catch {
+        // ignore files outside the allowed roots / unreadable
       }
     }
   }
@@ -652,13 +721,21 @@ async function runPromptTask(
   const prevItems = [...session.items];
 
   const prevCwd = process.cwd();
-  process.chdir(session.directory);
+  let executionFailed = false;
   try {
+    process.chdir(session.directory);
     await session.agentLoop.run([inputItem], prevItems);
   } catch (err) {
+    executionFailed = true;
     emit(session, "session.error", { message: String(err) });
+    emit(session, "session.execution.failed", { error: String(err) });
   } finally {
-    process.chdir(prevCwd);
+    try {
+      process.chdir(prevCwd);
+    } catch {
+      // ignore: original cwd should always exist
+    }
+    endReasoning(session);
     session.running = false;
     const durationMs = Date.now() - startedAt;
     try {
@@ -669,12 +746,18 @@ async function runPromptTask(
       // ignore
     }
     emit(session, "session.metrics", { durationMs });
+    if (!executionFailed) {
+      emit(session, "session.execution.succeeded", { durationMs });
+    }
     emit(session, "session.status", { status: "idle" });
     if (session.items.length > 0) {
       try {
         setSessionId(session.id);
         setCurrentModel(session.model);
-        saveRollout(session.items);
+        saveRollout(session.items, {
+          title: session.title,
+          directory: session.directory,
+        });
         await flushRollout();
       } catch {
         // ignore persistence errors
@@ -884,10 +967,12 @@ export function createServeServer(options: ServeOptions): http.Server {
     prompts: 0,
   };
   const baseConfig: AppConfig = { ...options.config };
+  const workspaceRoot = path.resolve(options.workspaceRoot ?? process.cwd());
   let currentModel = baseConfig.model;
   let currentProvider = baseConfig.provider;
   let currentVariant = (baseConfig as any).modelVariant as string | undefined;
   let currentAgent = "default";
+  const knownAgents = new Set<string>(["default"]);
 
   const server = http.createServer(async (req, res) => {
     metrics.requests += 1;
@@ -970,6 +1055,7 @@ export function createServeServer(options: ServeOptions): http.Server {
       if (pathname === "/session" && method === "GET") {
         const list = Array.from(sessions.values()).map((s) => ({
           id: s.id,
+          title: s.title,
           directory: s.directory,
           model: s.model,
           running: s.running,
@@ -982,11 +1068,18 @@ export function createServeServer(options: ServeOptions): http.Server {
       // POST /session
       if (pathname === "/session" && method === "POST") {
         const body = await readBody(req);
-        const session = await createSession(body, baseConfig);
+        let session: Session;
+        try {
+          session = await createSession(body, baseConfig, workspaceRoot);
+        } catch (err) {
+          sendJson(res, 400, { error: String(err) });
+          return;
+        }
         sessions.set(session.id, session);
         metrics.sessionsCreated += 1;
         sendJson(res, 201, {
           id: session.id,
+          title: session.title,
           directory: session.directory,
           model: session.model,
         });
@@ -1017,14 +1110,22 @@ export function createServeServer(options: ServeOptions): http.Server {
           sendJson(res, 404, { error: "saved session not found" });
           return;
         }
-        const restored = await createSession(
-          {
-            directory: body?.directory ?? process.cwd(),
-            model: data.session?.model ?? baseConfig.model,
-            provider: data.session?.provider,
-          },
-          baseConfig,
-        );
+        let restored: Session;
+        try {
+          restored = await createSession(
+            {
+              directory: body?.directory ?? workspaceRoot,
+              model: data.session?.model ?? baseConfig.model,
+              provider: data.session?.provider,
+              title: body?.title ?? data.session?.title,
+            },
+            baseConfig,
+            workspaceRoot,
+          );
+        } catch (err) {
+          sendJson(res, 400, { error: String(err) });
+          return;
+        }
         restored.items = Array.isArray(data.items) ? data.items : [];
         sessions.set(restored.id, restored);
         metrics.sessionsCreated += 1;
@@ -1049,6 +1150,7 @@ export function createServeServer(options: ServeOptions): http.Server {
         if (sm.rest === "" && method === "GET") {
           sendJson(res, 200, {
             id: session.id,
+            title: session.title,
             directory: session.directory,
             model: session.model,
             provider: session.provider,
@@ -1095,7 +1197,7 @@ export function createServeServer(options: ServeOptions): http.Server {
             // S1 hardening: stay inside the server root.
             try {
               session.directory = confinePath(
-                process.cwd(),
+                workspaceRoot,
                 String(body.directory),
               );
             } catch {
@@ -1117,11 +1219,39 @@ export function createServeServer(options: ServeOptions): http.Server {
           return;
         }
 
-        // POST /session/:id/prompt
-        if (sm.rest === "/prompt" && method === "POST") {
+        // POST /session/:id/title
+        if (sm.rest === "/title" && method === "POST") {
           const body = await readBody(req);
-          const text = body?.text ?? body?.prompt ?? "";
-          const files = body?.files;
+          const title = body?.title ?? body?.name;
+          if (!title) {
+            sendJson(res, 400, { error: "title required" });
+            return;
+          }
+          session.title = String(title);
+          emit(session, "session.updated", { title: session.title });
+          sendJson(res, 200, { id: session.id, title: session.title });
+          return;
+        }
+
+        // POST /session/:id/agent
+        if (sm.rest === "/agent" && method === "POST") {
+          const body = await readBody(req);
+          if (body?.agent) {
+            session.agent = String(body.agent);
+            knownAgents.add(session.agent);
+          }
+          emit(session, "session.updated", { agent: session.agent });
+          sendJson(res, 200, { agent: session.agent ?? currentAgent });
+          return;
+        }
+
+        // POST /session/:id/prompt (alias: /message)
+        if (
+          (sm.rest === "/prompt" || sm.rest === "/message") &&
+          method === "POST"
+        ) {
+          const body = await readBody(req);
+          const { text, files } = extractPromptInput(body);
           const wait =
             body?.wait !== false &&
             url.searchParams.get("wait") !== "false" &&
@@ -1182,16 +1312,22 @@ export function createServeServer(options: ServeOptions): http.Server {
           } else if (decision === "no_exit" || decision === "no-exit") {
             review = ReviewDecision.NO_EXIT;
           }
+          const message =
+            body?.message ?? body?.reason ?? body?.customDenyMessage;
           if (pending.timer) {
             clearTimeout(pending.timer);
           }
-          pending.resolve({ review });
+          pending.resolve({
+            review,
+            ...(message ? { customDenyMessage: String(message) } : {}),
+          });
           session.pendingApprovals.delete(approvalId);
           const payload = {
             id: approvalId,
             sessionID: session.id,
             decision,
             review: decision,
+            ...(message ? { message: String(message) } : {}),
           };
           for (const type of [
             "session.approval.resolved",
@@ -1208,7 +1344,10 @@ export function createServeServer(options: ServeOptions): http.Server {
           if (session.items.length > 0) {
             setSessionId(session.id);
             setCurrentModel(session.model);
-            saveRollout(session.items);
+            saveRollout(session.items, {
+              title: session.title,
+              directory: session.directory,
+            });
             await flushRollout();
           }
           sendJson(res, 200, { ok: true });
@@ -1558,7 +1697,10 @@ export function createServeServer(options: ServeOptions): http.Server {
 
       // GET /agent
       if (pathname === "/agent" && method === "GET") {
-        sendJson(res, 200, { agent: currentAgent });
+        sendJson(res, 200, {
+          agent: currentAgent,
+          agents: Array.from(knownAgents),
+        });
         return;
       }
 
@@ -1567,8 +1709,12 @@ export function createServeServer(options: ServeOptions): http.Server {
         const body = await readBody(req);
         if (body?.agent) {
           currentAgent = String(body.agent);
+          knownAgents.add(currentAgent);
         }
-        sendJson(res, 200, { agent: currentAgent });
+        sendJson(res, 200, {
+          agent: currentAgent,
+          agents: Array.from(knownAgents),
+        });
         return;
       }
 
@@ -1613,7 +1759,10 @@ export function createServeServer(options: ServeOptions): http.Server {
               delete: { summary: "Delete session" },
             },
             "/session/{id}/move": { post: { summary: "Move session" } },
+            "/session/{id}/title": { post: { summary: "Rename session" } },
+            "/session/{id}/agent": { post: { summary: "Set session agent" } },
             "/session/{id}/prompt": { post: { summary: "Run a turn" } },
+            "/session/{id}/message": { post: { summary: "Run a turn" } },
             "/session/{id}/interrupt": { post: { summary: "Interrupt" } },
             "/session/{id}/approve": {
               post: { summary: "Approve permission" },
@@ -1660,7 +1809,7 @@ export function createServeServer(options: ServeOptions): http.Server {
         const dir = url.searchParams.get("path") || ".";
         let resolved: string;
         try {
-          resolved = confinePath(process.cwd(), dir);
+          resolved = confinePath(workspaceRoot, dir);
         } catch (err) {
           sendJson(res, 400, { error: String(err) });
           return;
@@ -1689,7 +1838,7 @@ export function createServeServer(options: ServeOptions): http.Server {
         }
         let resolved: string;
         try {
-          resolved = confinePath(process.cwd(), p);
+          resolved = confinePath(workspaceRoot, p);
         } catch (err) {
           sendJson(res, 400, { error: String(err) });
           return;
@@ -1713,7 +1862,7 @@ export function createServeServer(options: ServeOptions): http.Server {
         }
         let resolved: string;
         try {
-          resolved = confinePath(process.cwd(), String(p));
+          resolved = confinePath(workspaceRoot, String(p));
         } catch (err) {
           sendJson(res, 400, { error: String(err) });
           return;
@@ -1739,9 +1888,15 @@ export function createServeServer(options: ServeOptions): http.Server {
           sendJson(res, 400, { error: "patch required" });
           return;
         }
-        const cwd = body?.directory
-          ? path.resolve(String(body.directory))
-          : process.cwd();
+        let cwd: string;
+        try {
+          cwd = body?.directory
+            ? confinePath(workspaceRoot, String(body.directory))
+            : workspaceRoot;
+        } catch (err) {
+          sendJson(res, 400, { error: String(err) });
+          return;
+        }
         // Confine every file touched (inside the patch too) to the workspace root.
         const openFn = (p: string) =>
           fs.readFileSync(confinePath(cwd, p), "utf8");
@@ -1774,6 +1929,7 @@ export function createServeServer(options: ServeOptions): http.Server {
       if (pathname === "/vcs/status" && method === "GET") {
         const r = spawnSync("git", ["status", "--porcelain"], {
           encoding: "utf8",
+          cwd: workspaceRoot,
         });
         sendJson(res, 200, { status: r.stdout ?? "", error: r.stderr ?? "" });
         return;
@@ -1782,7 +1938,10 @@ export function createServeServer(options: ServeOptions): http.Server {
       if (pathname === "/vcs/diff" && method === "GET") {
         const p = url.searchParams.get("path");
         const args = p ? ["diff", "--", p] : ["diff"];
-        const r = spawnSync("git", args, { encoding: "utf8" });
+        const r = spawnSync("git", args, {
+          encoding: "utf8",
+          cwd: workspaceRoot,
+        });
         sendJson(res, 200, { diff: r.stdout ?? "", error: r.stderr ?? "" });
         return;
       }
