@@ -50,6 +50,42 @@ function request(
   });
 }
 
+function collectSse(
+  port: number,
+  path: string,
+  headers: Record<string, string>,
+  until: (data: string) => boolean,
+  timeoutMs = 3000,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { hostname: "127.0.0.1", port, path, method: "GET", headers },
+      (res) => {
+        let data = "";
+        res.on("data", (c) => {
+          data += c.toString();
+          if (until(data)) {
+            req.destroy();
+            resolve(data);
+          }
+        });
+        res.on("end", () => resolve(data));
+        res.on("error", () => resolve(data));
+      },
+    );
+    req.on("error", reject);
+    setTimeout(() => {
+      try {
+        req.destroy();
+      } catch {
+        // ignore
+      }
+      resolve("");
+    }, timeoutMs);
+    req.end();
+  });
+}
+
 describe("serve mode", () => {
   let server: http.Server;
   let port: number;
@@ -462,6 +498,241 @@ describe("serve mode", () => {
     });
     expect(input.text).toBe("hello\nworld");
     expect(input.files).toEqual(["/tmp/a.txt"]);
+  });
+
+  it("global event stream multiplexes sessions", async () => {
+    const created = await request(
+      port,
+      "POST",
+      "/session",
+      { directory: process.cwd(), title: "global-sse" },
+      "test-token",
+    );
+    const id = created.data.id;
+    const collected = collectSse(
+      port,
+      "/events",
+      { Authorization: "Bearer test-token" },
+      (data) => data.includes("session.updated") && data.includes(id),
+    );
+    // give the SSE connection a moment to register, then trigger an event
+    await new Promise((r) => setTimeout(r, 100));
+    await request(
+      port,
+      "POST",
+      `/session/${id}/title`,
+      { title: "global-sse-2" },
+      "test-token",
+    );
+    const data = await collected;
+    expect(data).toContain("event: session.updated");
+    expect(data).toContain(id);
+  });
+
+  it("archives and unarchives sessions", async () => {
+    const created = await request(
+      port,
+      "POST",
+      "/session",
+      { directory: process.cwd(), title: "to-archive" },
+      "test-token",
+    );
+    const id = created.data.id;
+    const archived = await request(
+      port,
+      "POST",
+      `/session/${id}/archive`,
+      {},
+      "test-token",
+    );
+    expect(archived.status).toBe(200);
+    expect(archived.data.archived).toBe(true);
+
+    const visible = await request(
+      port,
+      "GET",
+      "/session",
+      undefined,
+      "test-token",
+    );
+    expect(visible.data.some((s: any) => s.id === id)).toBe(false);
+    const all = await request(
+      port,
+      "GET",
+      "/session?includeArchived=true",
+      undefined,
+      "test-token",
+    );
+    expect(all.data.some((s: any) => s.id === id)).toBe(true);
+
+    const unarchived = await request(
+      port,
+      "POST",
+      `/session/${id}/archive`,
+      { archived: false },
+      "test-token",
+    );
+    expect(unarchived.data.archived).toBe(false);
+  });
+
+  it("forks a session", async () => {
+    const created = await request(
+      port,
+      "POST",
+      "/session",
+      { directory: process.cwd(), title: "origin" },
+      "test-token",
+    );
+    const id = created.data.id;
+    const forked = await request(
+      port,
+      "POST",
+      `/session/${id}/fork`,
+      {},
+      "test-token",
+    );
+    expect(forked.status).toBe(201);
+    expect(forked.data.id).not.toBe(id);
+    expect(forked.data.title).toContain("fork");
+  });
+
+  it("retry without a previous prompt fails", async () => {
+    const created = await request(
+      port,
+      "POST",
+      "/session",
+      { directory: process.cwd() },
+      "test-token",
+    );
+    const res = await request(
+      port,
+      "POST",
+      `/session/${created.data.id}/retry`,
+      {},
+      "test-token",
+    );
+    expect(res.status).toBe(400);
+  });
+
+  it("exposes commands, skills and pending forms", async () => {
+    const commands = await request(
+      port,
+      "GET",
+      "/commands",
+      undefined,
+      "test-token",
+    );
+    expect(commands.status).toBe(200);
+    expect(Array.isArray(commands.data)).toBe(true);
+    expect(commands.data.length).toBeGreaterThan(0);
+
+    const skills = await request(
+      port,
+      "GET",
+      "/skills",
+      undefined,
+      "test-token",
+    );
+    expect(skills.status).toBe(200);
+    expect(Array.isArray(skills.data)).toBe(true);
+
+    const created = await request(
+      port,
+      "POST",
+      "/session",
+      { directory: process.cwd() },
+      "test-token",
+    );
+    const id = created.data.id;
+    const sessionSkills = await request(
+      port,
+      "GET",
+      `/session/${id}/skills`,
+      undefined,
+      "test-token",
+    );
+    expect(Array.isArray(sessionSkills.data)).toBe(true);
+
+    const forms = await request(
+      port,
+      "GET",
+      `/session/${id}/forms`,
+      undefined,
+      "test-token",
+    );
+    expect(forms.status).toBe(200);
+    expect(forms.data).toEqual([]);
+
+    const unknownForm = await request(
+      port,
+      "POST",
+      `/session/${id}/form`,
+      { id: "nope", value: "x" },
+      "test-token",
+    );
+    expect(unknownForm.status).toBe(404);
+  });
+
+  it("mcp tools and disconnect", async () => {
+    const created = await request(
+      port,
+      "POST",
+      "/session",
+      { directory: process.cwd() },
+      "test-token",
+    );
+    const id = created.data.id;
+    const tools = await request(
+      port,
+      "GET",
+      `/session/${id}/mcp/tools`,
+      undefined,
+      "test-token",
+    );
+    expect(tools.status).toBe(200);
+    expect(tools.data).toHaveProperty("servers");
+
+    const disconnect = await request(
+      port,
+      "POST",
+      `/session/${id}/mcp/disconnect`,
+      { server: "does-not-exist" },
+      "test-token",
+    );
+    expect(disconnect.status).toBe(404);
+  });
+
+  it("vcs read endpoints", async () => {
+    const branches = await request(
+      port,
+      "GET",
+      "/vcs/branches",
+      undefined,
+      "test-token",
+    );
+    expect(branches.status).toBe(200);
+    expect(Array.isArray(branches.data.local)).toBe(true);
+
+    const worktrees = await request(
+      port,
+      "GET",
+      "/vcs/worktrees",
+      undefined,
+      "test-token",
+    );
+    expect(worktrees.status).toBe(200);
+    expect(Array.isArray(worktrees.data.worktrees)).toBe(true);
+
+    const log = await request(
+      port,
+      "GET",
+      "/vcs/log?limit=5",
+      undefined,
+      "test-token",
+    );
+    expect(log.status).toBe(200);
+    expect(Array.isArray(log.data.log)).toBe(true);
+    expect(log.data.log.length).toBeLessThanOrEqual(5);
   });
 
   it("saved sessions endpoint", async () => {

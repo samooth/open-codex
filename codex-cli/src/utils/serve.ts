@@ -28,9 +28,18 @@ import os from "node:os";
 import path from "node:path";
 import OpenAI from "openai";
 
+interface EventHub {
+  clients: Set<http.ServerResponse>;
+  buffer: Array<{ id: number; payload: string }>;
+  nextId: number;
+}
+
 interface Session {
   id: string;
   title: string;
+  hub: EventHub;
+  archived: boolean;
+  lastPrompt?: { text: string; files: unknown };
   directory: string;
   model: string;
   provider?: string;
@@ -60,6 +69,10 @@ interface Session {
   pendingApprovals: Map<
     string,
     { resolve: (value: CommandConfirmation) => void; timer?: NodeJS.Timeout }
+  >;
+  pendingForms: Map<
+    string,
+    { resolve: (value: string) => void; timer?: NodeJS.Timeout }
   >;
 }
 
@@ -225,8 +238,9 @@ function emit(session: Session, type: string, data: unknown): void {
     data && typeof data === "object" && !Array.isArray(data)
       ? { sessionID: session.id, ...(data as Record<string, unknown>) }
       : { sessionID: session.id };
+  const json = JSON.stringify(base);
   const id = session.nextEventId++;
-  const payload = `id: ${id}\nevent: ${type}\ndata: ${JSON.stringify(base)}\n\n`;
+  const payload = `id: ${id}\nevent: ${type}\ndata: ${json}\n\n`;
   session.eventBuffer.push({ id, type, payload });
   if (session.eventBuffer.length > 500) {
     session.eventBuffer.splice(0, session.eventBuffer.length - 500);
@@ -238,7 +252,51 @@ function emit(session: Session, type: string, data: unknown): void {
       session.clients.delete(client);
     }
   }
+
+  // Global event stream: one connection for every session.
+  const hub = session.hub;
+  if (hub) {
+    const globalId = hub.nextId++;
+    const globalPayload = `id: ${globalId}\nevent: ${type}\ndata: ${json}\n\n`;
+    hub.buffer.push({ id: globalId, payload: globalPayload });
+    if (hub.buffer.length > 1000) {
+      hub.buffer.splice(0, hub.buffer.length - 1000);
+    }
+    for (const client of hub.clients) {
+      try {
+        client.write(globalPayload);
+      } catch {
+        hub.clients.delete(client);
+      }
+    }
+  }
 }
+
+// Slash commands understood by the TUI. Clients can display them, but most are
+// UI-only: the HTTP equivalents are the /session, /model, /config, … endpoints.
+const SERVE_COMMANDS = [
+  { name: "/model", description: "switch model" },
+  { name: "/clear", description: "clear context" },
+  { name: "/compact", description: "compact history (LLM summary)" },
+  { name: "/history", description: "show current history" },
+  { name: "/history restore", description: "restore a past session" },
+  { name: "/memory", description: "manage project memory" },
+  { name: "/memory maintain", description: "perform automated memory cleanup" },
+  { name: "/approval", description: "change approval mode" },
+  { name: "/config", description: "toggle dry-run/debug" },
+  { name: "/connect", description: "connect a model provider" },
+  { name: "/index", description: "index codebase for semantic search" },
+  { name: "/pin", description: "pin a file to the context" },
+  { name: "/unpin", description: "unpin a file from the context" },
+  { name: "/ignored", description: "show ignored files" },
+  { name: "/recipes", description: "select a prompt template" },
+  { name: "/prompt", description: "edit system instructions" },
+  { name: "/prompts", description: "select from available system prompts" },
+  { name: "/theme", description: "change UI theme" },
+  { name: "/skills", description: "list installed skills" },
+  { name: "/undo", description: "revert last turn and file changes" },
+  { name: "/help", description: "show help" },
+];
 
 export function extractPromptInput(body: any): {
   text: string;
@@ -455,6 +513,7 @@ async function createSession(
   opts: any,
   baseConfig: AppConfig,
   workspaceRoot: string = process.cwd(),
+  hub?: EventHub,
 ): Promise<Session> {
   // S1 hardening: confine the session working directory to the workspace root.
   // A request cannot point the agent at `/`, `~/.ssh`, another project, …
@@ -505,6 +564,8 @@ async function createSession(
   const session: Session = {
     id: randomUUID(),
     title,
+    hub: hub ?? { clients: new Set(), buffer: [], nextId: 1 },
+    archived: false,
     directory,
     model,
     provider,
@@ -527,6 +588,7 @@ async function createSession(
     prevText: "",
     currentTool: null,
     pendingApprovals: new Map(),
+    pendingForms: new Map(),
   };
 
   const agentLoop = new AgentLoop({
@@ -617,6 +679,39 @@ async function createSession(
         }, APPROVAL_TIMEOUT_MS);
         timer.unref?.();
         session.pendingApprovals.set(approvalId, { resolve, timer });
+      });
+    },
+    getUserChoice: async (
+      prompt: string,
+      choices?: Array<string>,
+    ): Promise<string> => {
+      const formId = randomUUID();
+      const payload = {
+        id: formId,
+        sessionID: session.id,
+        prompt,
+        choices: choices ?? [],
+        questions: [
+          { id: formId, prompt, choices: choices ?? [], type: "choice" },
+        ],
+      };
+      for (const type of ["session.form.requested", "form.asked"]) {
+        emit(session, type, payload);
+      }
+      return new Promise<string>((resolve) => {
+        // On timeout pick the safest option instead of hanging the run.
+        const fallback =
+          choices?.find((c) => /abort|cancel|no/i.test(c)) ??
+          choices?.[0] ??
+          "";
+        const timer = setTimeout(() => {
+          if (session.pendingForms.delete(formId)) {
+            emit(session, "session.form.timeout", { id: formId });
+            resolve(fallback);
+          }
+        }, APPROVAL_TIMEOUT_MS);
+        timer.unref?.();
+        session.pendingForms.set(formId, { resolve, timer });
       });
     },
     onReset: () => {
@@ -931,6 +1026,17 @@ function settlePendingApprovals(
     }
     session.pendingApprovals.delete(id);
   }
+  for (const [id, pending] of session.pendingForms) {
+    if (pending.timer) {
+      clearTimeout(pending.timer);
+    }
+    try {
+      pending.resolve("Abort");
+    } catch {
+      /* ignore */
+    }
+    session.pendingForms.delete(id);
+  }
 }
 
 function matchSessionPath(
@@ -941,6 +1047,27 @@ function matchSessionPath(
     return null;
   }
   return { id: decodeURIComponent(m[1] ?? ""), rest: m[2] ?? "" };
+}
+
+function runGit(
+  root: string,
+  args: Array<string>,
+): { stdout: string; stderr: string; status: number | null } {
+  const r = spawnSync("git", args, { encoding: "utf8", cwd: root });
+  return {
+    stdout: r.stdout ?? "",
+    stderr: r.stderr ?? "",
+    status: r.status,
+  };
+}
+
+/** Branch names are passed as a single argv entry; reject option-like input. */
+function safeBranchName(name: string): string | null {
+  const trimmed = name.trim();
+  if (!trimmed || trimmed.startsWith("-") || /\s/.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
 }
 
 function logServe(level: string, event: string, data?: unknown): void {
@@ -966,6 +1093,7 @@ export function createServeServer(options: ServeOptions): http.Server {
     sessionsCreated: 0,
     prompts: 0,
   };
+  const hub: EventHub = { clients: new Set(), buffer: [], nextId: 1 };
   const baseConfig: AppConfig = { ...options.config };
   const workspaceRoot = path.resolve(options.workspaceRoot ?? process.cwd());
   let currentModel = baseConfig.model;
@@ -1051,16 +1179,64 @@ export function createServeServer(options: ServeOptions): http.Server {
       const method = req.method ?? "GET";
       reqMethod = method;
 
+      // GET /events (global SSE stream across all sessions)
+      if (pathname === "/events" && method === "GET") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          "Connection": "keep-alive",
+        });
+        hub.clients.add(res);
+        const lastId = parseInt(
+          String(req.headers["last-event-id"] ?? "0"),
+          10,
+        );
+        if (Number.isFinite(lastId) && lastId > 0) {
+          for (const ev of hub.buffer) {
+            if (ev.id > lastId) {
+              try {
+                res.write(ev.payload);
+              } catch {
+                // ignore
+              }
+            }
+          }
+        } else {
+          res.write(`event: connected\ndata: {"global":true}\n\n`);
+        }
+        const heartbeat = setInterval(() => {
+          try {
+            res.write(`: heartbeat\n\n`);
+          } catch {
+            clearInterval(heartbeat);
+            hub.clients.delete(res);
+          }
+        }, 15000);
+        req.on("close", () => {
+          clearInterval(heartbeat);
+          hub.clients.delete(res);
+        });
+        return;
+      }
+
       // GET /session
       if (pathname === "/session" && method === "GET") {
-        const list = Array.from(sessions.values()).map((s) => ({
-          id: s.id,
-          title: s.title,
-          directory: s.directory,
-          model: s.model,
-          running: s.running,
-          createdAt: s.createdAt,
-        }));
+        const includeArchived =
+          url.searchParams.get("includeArchived") === "true";
+        const onlyArchived = url.searchParams.get("archived") === "true";
+        const list = Array.from(sessions.values())
+          .filter((s) =>
+            onlyArchived ? s.archived : includeArchived ? true : !s.archived,
+          )
+          .map((s) => ({
+            id: s.id,
+            title: s.title,
+            directory: s.directory,
+            model: s.model,
+            running: s.running,
+            archived: s.archived,
+            createdAt: s.createdAt,
+          }));
         sendJson(res, 200, list);
         return;
       }
@@ -1070,7 +1246,7 @@ export function createServeServer(options: ServeOptions): http.Server {
         const body = await readBody(req);
         let session: Session;
         try {
-          session = await createSession(body, baseConfig, workspaceRoot);
+          session = await createSession(body, baseConfig, workspaceRoot, hub);
         } catch (err) {
           sendJson(res, 400, { error: String(err) });
           return;
@@ -1121,6 +1297,7 @@ export function createServeServer(options: ServeOptions): http.Server {
             },
             baseConfig,
             workspaceRoot,
+            hub,
           );
         } catch (err) {
           sendJson(res, 400, { error: String(err) });
@@ -1252,8 +1429,10 @@ export function createServeServer(options: ServeOptions): http.Server {
         ) {
           const body = await readBody(req);
           const { text, files } = extractPromptInput(body);
+          session.lastPrompt = { text, files };
           const wait =
             body?.wait !== false &&
+            body?.background !== true &&
             url.searchParams.get("wait") !== "false" &&
             url.searchParams.get("async") !== "true";
           metrics.prompts += 1;
@@ -1269,6 +1448,148 @@ export function createServeServer(options: ServeOptions): http.Server {
           }
           task.catch(() => {});
           sendJson(res, 202, { ok: true, id: session.id });
+          return;
+        }
+
+        // POST /session/:id/archive
+        if (sm.rest === "/archive" && method === "POST") {
+          const body = await readBody(req);
+          session.archived =
+            body?.archived === undefined ? true : Boolean(body.archived);
+          emit(session, "session.updated", { archived: session.archived });
+          sendJson(res, 200, {
+            id: session.id,
+            archived: session.archived,
+          });
+          return;
+        }
+
+        // POST /session/:id/fork
+        if (sm.rest === "/fork" && method === "POST") {
+          const body = await readBody(req);
+          let forked: Session;
+          try {
+            forked = await createSession(
+              {
+                directory: session.directory,
+                model: session.model,
+                provider: session.provider,
+                agent: session.agent,
+                title: body?.title ?? `${session.title} (fork)`,
+              },
+              session.config,
+              workspaceRoot,
+              hub,
+            );
+          } catch (err) {
+            sendJson(res, 400, { error: String(err) });
+            return;
+          }
+          const keep = Number(body?.keep ?? 0);
+          forked.items =
+            keep > 0 ? session.items.slice(-keep) : [...session.items];
+          sessions.set(forked.id, forked);
+          metrics.sessionsCreated += 1;
+          emit(session, "session.forked", { id: forked.id });
+          sendJson(res, 201, {
+            id: forked.id,
+            title: forked.title,
+            directory: forked.directory,
+            model: forked.model,
+          });
+          return;
+        }
+
+        // POST /session/:id/retry
+        if (sm.rest === "/retry" && method === "POST") {
+          const body = await readBody(req);
+          const last = session.lastPrompt;
+          if (!last && body?.text === undefined) {
+            sendJson(res, 400, { error: "nothing to retry" });
+            return;
+          }
+          const text = String(body?.text ?? last?.text ?? "");
+          const files = body?.files ?? last?.files;
+          const wait =
+            body?.wait !== false &&
+            url.searchParams.get("wait") !== "false" &&
+            url.searchParams.get("async") !== "true";
+          metrics.prompts += 1;
+          const task = enqueuePrompt(session, text, files);
+          if (wait) {
+            try {
+              await task;
+              sendJson(res, 200, { ok: true, id: session.id });
+            } catch (err) {
+              sendJson(res, 500, { error: String(err) });
+            }
+            return;
+          }
+          task.catch(() => {});
+          sendJson(res, 202, { ok: true, id: session.id });
+          return;
+        }
+
+        // POST /session/:id/form
+        if (sm.rest === "/form" && method === "POST") {
+          const body = await readBody(req);
+          const formId = String(body?.id ?? body?.formId ?? "");
+          const pending = session.pendingForms.get(formId);
+          if (!pending) {
+            sendJson(res, 404, { error: "form not found" });
+            return;
+          }
+          const answers = Array.isArray(body?.answers)
+            ? body.answers[0]
+            : body?.answers;
+          const value = String(
+            body?.value ?? body?.choice ?? body?.answer ?? answers ?? "",
+          );
+          if (pending.timer) {
+            clearTimeout(pending.timer);
+          }
+          pending.resolve(value);
+          session.pendingForms.delete(formId);
+          for (const type of ["session.form.replied", "form.replied"]) {
+            emit(session, type, { id: formId, value });
+          }
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        // GET /session/:id/forms
+        if (sm.rest === "/forms" && method === "GET") {
+          sendJson(
+            res,
+            200,
+            Array.from(session.pendingForms.keys()).map((id) => ({ id })),
+          );
+          return;
+        }
+
+        // GET /session/:id/skills
+        if (sm.rest === "/skills" && method === "GET") {
+          sendJson(
+            res,
+            200,
+            session.skillManager.getSkills().map((s) => ({
+              name: s.manifest.name,
+              description: s.manifest.description,
+              version: s.manifest.version,
+              origin: s.origin,
+              tools: s.tools.map((t) =>
+                "function" in t.definition && t.definition.function
+                  ? t.definition.function.name
+                  : "",
+              ),
+            })),
+          );
+          return;
+        }
+
+        // GET /session/:id/commands
+        if (sm.rest === "/commands" && method === "GET") {
+          sendJson(res, 200, SERVE_COMMANDS);
           return;
         }
 
@@ -1362,6 +1683,48 @@ export function createServeServer(options: ServeOptions): http.Server {
             tools: mcp.getToolNames(),
             definitions: mcp.getAllDefinitions(),
           });
+          return;
+        }
+
+        // GET /session/:id/mcp/tools
+        if (sm.rest === "/mcp/tools" && method === "GET") {
+          const mcp = session.agentLoop.getMcpManager();
+          const byServer: Record<
+            string,
+            Array<{ name: string; originalName: string; type: string }>
+          > = {};
+          for (const info of mcp.getToolInfos()) {
+            (byServer[info.serverName] ??= []).push({
+              name:
+                "function" in info.definition && info.definition.function
+                  ? info.definition.function.name
+                  : "",
+              originalName: info.originalName,
+              type: info.type,
+            });
+          }
+          sendJson(res, 200, { servers: byServer });
+          return;
+        }
+
+        // POST /session/:id/mcp/disconnect
+        if (sm.rest === "/mcp/disconnect" && method === "POST") {
+          const body = await readBody(req);
+          const serverName = String(body?.server ?? body?.name ?? "");
+          if (!serverName) {
+            sendJson(res, 400, { error: "server required" });
+            return;
+          }
+          const mcp = session.agentLoop.getMcpManager();
+          const removed = await mcp.disconnectServer(serverName);
+          const payload = {
+            server: serverName,
+            servers: mcp.getServerNames(),
+            tools: mcp.getToolNames().length,
+          };
+          emit(session, "session.mcp.disconnected", payload);
+          emit(session, "mcp.disconnected", payload);
+          sendJson(res, removed ? 200 : 404, { ok: removed, ...payload });
           return;
         }
 
@@ -1695,6 +2058,34 @@ export function createServeServer(options: ServeOptions): http.Server {
         return;
       }
 
+      // GET /commands
+      if (pathname === "/commands" && method === "GET") {
+        sendJson(res, 200, SERVE_COMMANDS);
+        return;
+      }
+
+      // GET /skills (union across active sessions)
+      if (pathname === "/skills" && method === "GET") {
+        const merged = new Map<string, unknown>();
+        for (const s of sessions.values()) {
+          for (const skill of s.skillManager.getSkills()) {
+            merged.set(skill.manifest.name, {
+              name: skill.manifest.name,
+              description: skill.manifest.description,
+              version: skill.manifest.version,
+              origin: skill.origin,
+              tools: skill.tools.map((t) =>
+                "function" in t.definition && t.definition.function
+                  ? t.definition.function.name
+                  : "",
+              ),
+            });
+          }
+        }
+        sendJson(res, 200, Array.from(merged.values()));
+        return;
+      }
+
       // GET /agent
       if (pathname === "/agent" && method === "GET") {
         sendJson(res, 200, {
@@ -1761,6 +2152,17 @@ export function createServeServer(options: ServeOptions): http.Server {
             "/session/{id}/move": { post: { summary: "Move session" } },
             "/session/{id}/title": { post: { summary: "Rename session" } },
             "/session/{id}/agent": { post: { summary: "Set session agent" } },
+            "/session/{id}/archive": { post: { summary: "Archive session" } },
+            "/session/{id}/fork": { post: { summary: "Fork session" } },
+            "/session/{id}/retry": { post: { summary: "Retry last prompt" } },
+            "/session/{id}/form": { post: { summary: "Answer a form" } },
+            "/session/{id}/forms": { get: { summary: "List pending forms" } },
+            "/session/{id}/skills": { get: { summary: "Session skills" } },
+            "/session/{id}/commands": { get: { summary: "Commands" } },
+            "/session/{id}/mcp/tools": { get: { summary: "MCP tools" } },
+            "/session/{id}/mcp/disconnect": {
+              post: { summary: "Disconnect MCP server" },
+            },
             "/session/{id}/prompt": { post: { summary: "Run a turn" } },
             "/session/{id}/message": { post: { summary: "Run a turn" } },
             "/session/{id}/interrupt": { post: { summary: "Interrupt" } },
@@ -1793,6 +2195,17 @@ export function createServeServer(options: ServeOptions): http.Server {
             "/apply_patch": { post: { summary: "Apply patch" } },
             "/vcs/status": { get: { summary: "VCS status" } },
             "/vcs/diff": { get: { summary: "VCS diff" } },
+            "/vcs/branches": { get: { summary: "VCS branches" } },
+            "/vcs/checkout": { post: { summary: "VCS checkout" } },
+            "/vcs/stage": { post: { summary: "VCS stage" } },
+            "/vcs/unstage": { post: { summary: "VCS unstage" } },
+            "/vcs/worktrees": { get: { summary: "VCS worktrees" } },
+            "/vcs/worktree/add": { post: { summary: "Add worktree" } },
+            "/vcs/worktree/remove": { post: { summary: "Remove worktree" } },
+            "/vcs/log": { get: { summary: "VCS log" } },
+            "/skills": { get: { summary: "List skills" } },
+            "/commands": { get: { summary: "List commands" } },
+            "/events": { get: { summary: "Global SSE events" } },
             "/sessions/saved": { get: { summary: "List saved sessions" } },
             "/session/restore": { post: { summary: "Restore session" } },
             "/mcp": { get: { summary: "MCP servers" } },
@@ -1943,6 +2356,204 @@ export function createServeServer(options: ServeOptions): http.Server {
           cwd: workspaceRoot,
         });
         sendJson(res, 200, { diff: r.stdout ?? "", error: r.stderr ?? "" });
+        return;
+      }
+
+      // GET /vcs/branches
+      if (pathname === "/vcs/branches" && method === "GET") {
+        const local = runGit(workspaceRoot, [
+          "branch",
+          "--format=%(refname:short)",
+        ]);
+        const remote = runGit(workspaceRoot, [
+          "branch",
+          "-r",
+          "--format=%(refname:short)",
+        ]);
+        const current = runGit(workspaceRoot, ["branch", "--show-current"]);
+        sendJson(res, 200, {
+          current: current.stdout.trim(),
+          local: local.stdout.split("\n").filter(Boolean),
+          remote: remote.stdout.split("\n").filter(Boolean),
+          error: local.stderr || remote.stderr,
+        });
+        return;
+      }
+
+      // POST /vcs/checkout
+      if (pathname === "/vcs/checkout" && method === "POST") {
+        const body = await readBody(req);
+        const branch = safeBranchName(String(body?.branch ?? ""));
+        if (!branch) {
+          sendJson(res, 400, { error: "invalid branch" });
+          return;
+        }
+        const args = body?.create
+          ? ["checkout", "-b", branch]
+          : ["checkout", branch];
+        const r = runGit(workspaceRoot, args);
+        sendJson(res, r.status === 0 ? 200 : 400, {
+          ok: r.status === 0,
+          branch,
+          output: r.stdout,
+          error: r.stderr,
+        });
+        return;
+      }
+
+      // POST /vcs/stage
+      if (pathname === "/vcs/stage" && method === "POST") {
+        const body = await readBody(req);
+        const paths: Array<string> = Array.isArray(body?.paths)
+          ? body.paths.map(String)
+          : [];
+        let resolved: Array<string>;
+        try {
+          resolved = paths.map((p) => confinePath(workspaceRoot, p));
+        } catch (err) {
+          sendJson(res, 400, { error: String(err) });
+          return;
+        }
+        const args =
+          resolved.length > 0 ? ["add", "--", ...resolved] : ["add", "-A"];
+        const r = runGit(workspaceRoot, args);
+        sendJson(res, r.status === 0 ? 200 : 400, {
+          ok: r.status === 0,
+          output: r.stdout,
+          error: r.stderr,
+        });
+        return;
+      }
+
+      // POST /vcs/unstage
+      if (pathname === "/vcs/unstage" && method === "POST") {
+        const body = await readBody(req);
+        const paths: Array<string> = Array.isArray(body?.paths)
+          ? body.paths.map(String)
+          : [];
+        let resolved: Array<string>;
+        try {
+          resolved = paths.map((p) => confinePath(workspaceRoot, p));
+        } catch (err) {
+          sendJson(res, 400, { error: String(err) });
+          return;
+        }
+        const args =
+          resolved.length > 0 ? ["reset", "--", ...resolved] : ["reset"];
+        const r = runGit(workspaceRoot, args);
+        sendJson(res, r.status === 0 ? 200 : 400, {
+          ok: r.status === 0,
+          output: r.stdout,
+          error: r.stderr,
+        });
+        return;
+      }
+
+      // GET /vcs/worktrees
+      if (pathname === "/vcs/worktrees" && method === "GET") {
+        const r = runGit(workspaceRoot, ["worktree", "list", "--porcelain"]);
+        const worktrees = r.stdout
+          .split("\n\n")
+          .filter(Boolean)
+          .map((block) => {
+            const entry: Record<string, string> = {};
+            for (const line of block.split("\n")) {
+              const [key, ...rest] = line.split(" ");
+              if (key) {
+                entry[key] = rest.join(" ");
+              }
+            }
+            return {
+              path: entry["worktree"],
+              head: entry["HEAD"],
+              branch: entry["branch"],
+              bare: "bare" in entry,
+              detached: "detached" in entry,
+            };
+          });
+        sendJson(res, 200, { worktrees, error: r.stderr });
+        return;
+      }
+
+      // POST /vcs/worktree/add
+      if (pathname === "/vcs/worktree/add" && method === "POST") {
+        const body = await readBody(req);
+        if (!body?.path) {
+          sendJson(res, 400, { error: "path required" });
+          return;
+        }
+        let target: string;
+        try {
+          target = confinePath(workspaceRoot, String(body.path));
+        } catch (err) {
+          sendJson(res, 400, { error: String(err) });
+          return;
+        }
+        const branch = body?.branch
+          ? safeBranchName(String(body.branch))
+          : null;
+        if (body?.branch && !branch) {
+          sendJson(res, 400, { error: "invalid branch" });
+          return;
+        }
+        const args = body?.createBranch
+          ? ["worktree", "add", "-b", branch ?? "worktree", target]
+          : branch
+            ? ["worktree", "add", target, branch]
+            : ["worktree", "add", target];
+        const r = runGit(workspaceRoot, args);
+        sendJson(res, r.status === 0 ? 200 : 400, {
+          ok: r.status === 0,
+          path: target,
+          output: r.stdout,
+          error: r.stderr,
+        });
+        return;
+      }
+
+      // POST /vcs/worktree/remove
+      if (pathname === "/vcs/worktree/remove" && method === "POST") {
+        const body = await readBody(req);
+        if (!body?.path) {
+          sendJson(res, 400, { error: "path required" });
+          return;
+        }
+        let target: string;
+        try {
+          target = confinePath(workspaceRoot, String(body.path));
+        } catch (err) {
+          sendJson(res, 400, { error: String(err) });
+          return;
+        }
+        const args = ["worktree", "remove", target];
+        if (body?.force) {
+          args.splice(2, 0, "--force");
+        }
+        const r = runGit(workspaceRoot, args);
+        sendJson(res, r.status === 0 ? 200 : 400, {
+          ok: r.status === 0,
+          output: r.stdout,
+          error: r.stderr,
+        });
+        return;
+      }
+
+      // GET /vcs/log
+      if (pathname === "/vcs/log" && method === "GET") {
+        const limit = Math.min(
+          200,
+          Math.max(1, Number(url.searchParams.get("limit") ?? 20)),
+        );
+        const r = runGit(workspaceRoot, [
+          "log",
+          "--oneline",
+          `-n`,
+          String(limit),
+        ]);
+        sendJson(res, 200, {
+          log: r.stdout.split("\n").filter(Boolean),
+          error: r.stderr,
+        });
         return;
       }
 

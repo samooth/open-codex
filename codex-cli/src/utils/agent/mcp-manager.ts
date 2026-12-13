@@ -218,6 +218,30 @@ export class McpManager {
     return Array.from(this.tools.keys());
   }
 
+  public getToolInfos(): Array<McpToolInfo> {
+    return Array.from(this.tools.values());
+  }
+
+  /** Close one MCP server and drop its tools. */
+  public async disconnectServer(name: string): Promise<boolean> {
+    const client = this.clients.get(name);
+    if (!client) {
+      return false;
+    }
+    try {
+      await client.close();
+    } catch (e) {
+      log(`Error closing MCP client ${name}: ${e}`);
+    }
+    this.clients.delete(name);
+    for (const [toolName, info] of this.tools) {
+      if (info.serverName === name) {
+        this.tools.delete(toolName);
+      }
+    }
+    return true;
+  }
+
   public hasTool(name: string): boolean {
     return this.tools.has(name);
   }
