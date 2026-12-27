@@ -67,6 +67,7 @@ const PROVIDER_CATALOG: Array<{
   {
     id: "llama.cpp",
     name: "llama.cpp (local)",
+    envKey: "LLAMACPP_API_KEY",
     envUrl: "LLAMACPP_BASE_URL",
     needsKey: false,
   },
@@ -105,6 +106,7 @@ export default function ConnectOverlay({
   const [selectedProvider, setSelectedProvider] = useState<string | null>(null);
   const [apiKey, setApiKey] = useState("");
   const [baseURL, setBaseURL] = useState("");
+  const [focusedField, setFocusedField] = useState<"key" | "url">("key");
 
   const catalogWithStatus = useMemo(
     () =>
@@ -172,6 +174,7 @@ export default function ConnectOverlay({
           setSelectedProvider(null);
           setApiKey("");
           setBaseURL("");
+          setFocusedField("key");
         } else if (stage === "done") {
           setStage("list");
           setSelectedProvider(null);
@@ -183,6 +186,9 @@ export default function ConnectOverlay({
       }
       if (stage === "done" && key.return) {
         onExit();
+      }
+      if (stage === "configure" && selectedProvider && key.tab) {
+        setFocusedField((f) => (f === "key" ? "url" : "key"));
       }
       if (stage === "configure" && selectedProvider && key.return) {
         finishConnect(selectedProvider, apiKey, baseURL);
@@ -218,9 +224,9 @@ export default function ConnectOverlay({
         description={
           provider.needsKey
             ? "Paste your API key. Leave base URL empty for the official endpoint."
-            : "Local provider — set a base URL (e.g. http://localhost:11434/v1)."
+            : "Local provider — set a base URL (e.g. http://localhost:11434/v1). An API key is optional (tab to focus)."
         }
-        footer="enter save · esc back"
+        footer="tab switch field · enter save · esc back"
         theme={theme}
         onExit={() => {
           setStage("list");
@@ -233,8 +239,8 @@ export default function ConnectOverlay({
             <TextInput
               value={apiKey}
               onChange={setApiKey}
-              placeholder={provider.needsKey ? "sk-…" : "(not required)"}
-              focus={provider.needsKey}
+              placeholder={provider.needsKey ? "sk-…" : "(optional)"}
+              focus={focusedField === "key"}
             />
           </Box>
           <Box gap={1}>
@@ -245,9 +251,11 @@ export default function ConnectOverlay({
               placeholder={
                 provider.id === "ollama"
                   ? "http://localhost:11434/v1"
-                  : "(default)"
+                  : provider.id === "llama.cpp"
+                    ? "http://localhost:8080/v1"
+                    : "(default)"
               }
-              focus={!provider.needsKey}
+              focus={focusedField === "url"}
             />
           </Box>
           <Box marginTop={1}>
@@ -289,10 +297,13 @@ export default function ConnectOverlay({
             setSelectedProvider(item.value);
             setApiKey("");
             setBaseURL(
-              selected?.id === "ollama" && process.env["OLLAMA_BASE_URL"]
-                ? process.env["OLLAMA_BASE_URL"]
-                : "",
+              selected?.id === "ollama"
+                ? (process.env["OLLAMA_BASE_URL"] ?? "")
+                : selected?.id === "llama.cpp"
+                  ? (process.env["LLAMACPP_BASE_URL"] ?? "")
+                  : "",
             );
+            setFocusedField(selected?.needsKey ? "key" : "url");
             setStage("configure");
           }}
           theme={theme}

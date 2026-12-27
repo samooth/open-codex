@@ -646,8 +646,11 @@ export function loadProjectDoc(cwd: string, explicitPath?: string): string {
   if (explicitPath) {
     filepath = resolvePath(cwd, explicitPath);
     if (!existsSync(filepath)) {
-      // eslint-disable-next-line no-console
-      console.warn(`codex: project doc not found at ${filepath}`);
+      // Never write to the console from here: during the Ink TUI it corrupts
+      // the layout (left-aligned stray text). Keep it in the debug log only.
+      if (isLoggingEnabled()) {
+        log(`[codex] project doc not found at ${filepath}`);
+      }
       filepath = null;
     }
   } else {
@@ -661,10 +664,13 @@ export function loadProjectDoc(cwd: string, explicitPath?: string): string {
   try {
     const buf = readFileSync(filepath);
     if (buf.byteLength > PROJECT_DOC_MAX_BYTES) {
-      // eslint-disable-next-line no-console
-      console.warn(
-        `codex: project doc '${filepath}' exceeds ${PROJECT_DOC_MAX_BYTES} bytes – truncating.`,
-      );
+      // Log instead of console.warn: a raw stderr write lands mid-TUI,
+      // unindented and misaligned. The truncation still happens.
+      if (isLoggingEnabled()) {
+        log(
+          `[codex] project doc '${filepath}' exceeds ${PROJECT_DOC_MAX_BYTES} bytes – truncating.`,
+        );
+      }
     }
     return buf.slice(0, PROJECT_DOC_MAX_BYTES).toString("utf-8");
   } catch {
@@ -803,10 +809,9 @@ export const loadConfig = (
         if (isLoggingEnabled()) {
           log(`[codex] Config validation failed: ${result.error.message}`);
         }
-        // eslint-disable-next-line no-console
-        console.warn(
-          `[codex] Invalid config in ${actualConfigPath}. Using defaults.`,
-        );
+        if (isLoggingEnabled()) {
+          log(`[codex] Invalid config in ${actualConfigPath}. Using defaults.`);
+        }
       }
     } catch {
       // If parsing fails, fall back to empty config to avoid crashing.

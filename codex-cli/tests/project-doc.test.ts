@@ -45,10 +45,12 @@ describe("project doc integration", () => {
     expect(instructions).not.toContain(docContent);
   });
 
-  test("file larger than limit gets truncated and warns", () => {
+  test("file larger than limit gets truncated without writing to the TUI", () => {
     const big = "x".repeat(PROJECT_DOC_MAX_BYTES + 4096);
     writeFileSync(join(projectDir, "open-codex.md"), big);
 
+    // A raw console.warn lands mid-TUI (left-aligned stray line), so the
+    // truncation warning must only go to the debug log, not the console.
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const instructions = loadInstructions(instructionsPath, {
       cwd: projectDir,
@@ -57,7 +59,7 @@ describe("project doc integration", () => {
     // The truncated project doc will be wrapped in a header:
     // "--- project-doc ---\n\n" (21 chars)
     expect(instructions.length).toBe(PROJECT_DOC_MAX_BYTES + 21);
-    expect(warnSpy).toHaveBeenCalledOnce();
+    expect(warnSpy).not.toHaveBeenCalled();
 
     warnSpy.mockRestore();
   });
