@@ -7,7 +7,7 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=26.15.1"
   },
   "scripts": {
     "format": "prettier --check src tests",

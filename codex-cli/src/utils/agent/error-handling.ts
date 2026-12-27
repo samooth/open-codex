@@ -69,7 +69,54 @@ export function isErrorClientError(error: any): boolean {
 }
 
 /**
- * Determines if an error is a token limit error
+ * Input context overflow (prompt too large for model context window).
+ * Distinct from "max_tokens output too large": compaction can help here.
+ */
+export function isErrorContextOverflow(error: any): boolean {
+  const errCtx = error as any;
+  const rawMsg = String(errCtx?.message || errCtx?.error?.message || "");
+  const code = String(errCtx?.code || errCtx?.error?.code || "").toLowerCase();
+  const type = String(errCtx?.type || errCtx?.error?.type || "").toLowerCase();
+  const status = getErrorStatusCode(error);
+  const haystack = rawMsg.toLowerCase();
+
+  if (
+    code === "context_length_exceeded" ||
+    code === "context_window_exceeded"
+  ) {
+    return true;
+  }
+
+  // Common provider phrasings (OpenAI-compatible, Anthropic, llama.cpp/Unsloth, Gemini).
+  const overflow =
+    /context[_ ]length|maximum context|context window|prompt is too long|too many tokens|token limit|exceeds?.{0,40}(context|token)|input.{0,30}too (long|large)|request too large|ran out of memory/i.test(
+      rawMsg,
+    );
+  if (!overflow) {
+    return false;
+  }
+
+  // "max_tokens is too large" (output cap) is NOT an input overflow.
+  if (
+    /max_tokens is too large/i.test(rawMsg) &&
+    errCtx?.param === "max_tokens"
+  ) {
+    return false;
+  }
+
+  // TPM/rate shaped "would exceed" is handled as rate limit elsewhere.
+  if (
+    haystack.includes("tokens per minute") ||
+    haystack.includes("rate limit")
+  ) {
+    return status === 429 || type.includes("rate") || code.includes("rate");
+  }
+
+  return true;
+}
+
+/**
+ * Determines if an error is a token limit error (input overflow OR output cap).
  */
 export function isErrorTooManyTokens(error: any): boolean {
   const errCtx = error as any;
@@ -88,7 +135,11 @@ export function isErrorTooManyTokens(error: any): boolean {
       (typeof rawMsg === "string" &&
         /max_tokens is too large/i.test(rawMsg))) &&
     errCtx.type === "invalid_request_error";
-  return isTooManyTokensError;
+  if (isTooManyTokensError) {
+    return true;
+  }
+
+  return isErrorContextOverflow(error);
 }
 
 /**

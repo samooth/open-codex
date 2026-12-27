@@ -93,3 +93,43 @@ export function logToolError(record: {
     /* ignore logging errors */
   }
 }
+
+function errorChain(error: unknown): string {
+  if (error instanceof Error) {
+    const parts = [error.stack || `${error.name}: ${error.message}`];
+    const anyErr = error as any;
+    if (anyErr.code) parts.push(`Code: ${String(anyErr.code)}`);
+    if (anyErr.status) parts.push(`Status: ${String(anyErr.status)}`);
+    if (anyErr.cause) parts.push(`Cause: ${errorChain(anyErr.cause)}`);
+    return parts.join("\n");
+  }
+  try {
+    return typeof error === "object" ? JSON.stringify(error) : String(error);
+  } catch {
+    return String(error);
+  }
+}
+
+/**
+ * Append an unhandled rejection / uncaught exception (redacted) to the error
+ * log even when DEBUG logging is disabled, so the user-facing "check the
+ * logs" message always has something to check.
+ */
+export function logUnexpectedError(source: string, error: unknown): void {
+  try {
+    const file = errorLogPath();
+    const body = redactForLog(errorChain(error));
+    fs.appendFileSync(
+      file,
+      `[${new Date().toISOString()}] ${source}\n${body}\n\n`,
+      { mode: 0o600 },
+    );
+    try {
+      fs.chmodSync(file, 0o600);
+    } catch {
+      /* ignore */
+    }
+  } catch {
+    /* ignore logging errors */
+  }
+}

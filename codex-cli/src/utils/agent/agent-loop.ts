@@ -54,6 +54,7 @@ import {
   isErrorNetworkOrServer,
   isErrorRateLimit,
   isErrorTooManyTokens,
+  isErrorContextOverflow,
   extractRetryDelay,
   cleanErrorMessage,
 } from "./error-handling.js";
@@ -529,17 +530,23 @@ export class AgentLoop {
 
   private contextTokenBudget(): number | undefined {
     // `contextSize` is a *token* window (CLI `--context-size <tokens>`); reserve
-    // headroom for the model's output. Fall back to message-count if unset.
-    const size = this.config.contextSize;
+    // headroom for the model's output. Fall back to a conservative default for
+    // local providers so small-context models don't overflow silently.
+    let size = this.config.contextSize;
     if (!size || size <= 0) {
-      return undefined;
+      const provider = (this.config.provider || "").toLowerCase();
+      if (provider === "llama.cpp" || provider === "ollama") {
+        size = 8192;
+      } else {
+        return undefined;
+      }
     }
     // If `contextSize` is small it was likely intended as message count; only
     // apply token budgeting for clearly-token-sized values.
     if (size < 512) {
       return undefined;
     }
-    const reserve = this.config.maxTokens ?? 8192;
+    const reserve = this.config.maxTokens ?? (size <= 8192 ? 1024 : 8192);
     return Math.max(1024, size - reserve);
   }
 
@@ -813,7 +820,7 @@ export class AgentLoop {
       const currentInput = shouldRefresh
         ? truncated.input.filter((m) => m.role !== "system")
         : truncated.input;
-      const currentPrevItems = shouldRefresh
+      let currentPrevItems = shouldRefresh
         ? truncated.prevItems.filter((m) => m.role !== "system")
         : truncated.prevItems;
 
@@ -845,6 +852,7 @@ export class AgentLoop {
         let stream: Stream<ChatCompletionChunk> | undefined = undefined;
         // Retry loop for transient errors. Up to MAX_RETRIES attempts.
         const MAX_RETRIES = 5;
+        let overflowCompactions = 0;
         for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
           try {
             let reasoning: ReasoningEffort | undefined;
@@ -1518,6 +1526,59 @@ export class AgentLoop {
             }
 
             if (isErrorTooManyTokens(error)) {
+              // Context overflow: auto-compact history and retry once/twice
+              // before giving up. Deterministic (no LLM summary) so the
+              // recovery itself can't fail on the same context limit.
+              if (isErrorContextOverflow(error) && overflowCompactions < 2) {
+                overflowCompactions += 1;
+                const keep = overflowCompactions === 1 ? 10 : 4;
+                try {
+                  const compacted = await compactItems(
+                    this.config,
+                    [...currentPrevItems],
+                    keep,
+                    false,
+                  );
+                  currentPrevItems = compacted.filter(
+                    (m) => m.role !== "system",
+                  );
+                } catch {
+                  // Fallback: hard drop oldest half.
+                  currentPrevItems = currentPrevItems.slice(
+                    Math.ceil(currentPrevItems.length / 2),
+                  );
+                }
+                // Also shrink oversized staged tool outputs for this turn.
+                this.staged = (this.staged || []).map((m: any) => {
+                  if (
+                    m &&
+                    m.role === "tool" &&
+                    typeof m.content === "string" &&
+                    m.content.length > 2000
+                  ) {
+                    return {
+                      ...m,
+                      content:
+                        m.content.slice(0, 2000) +
+                        "\n... (truncated after context overflow)",
+                    };
+                  }
+                  return m;
+                });
+
+                log(
+                  `[codex] Context overflow detected; auto-compacted history (pass ${overflowCompactions}, keep=${keep}, remaining=${currentPrevItems.length}) and retrying.`,
+                );
+                this.onPartialUpdate?.(
+                  `⚠️ Contexto excedido: compactando historial y reintentando (${overflowCompactions}/2)...`,
+                  "",
+                  undefined,
+                  undefined,
+                );
+                this.onPartialUpdate?.("", "", undefined, undefined);
+                continue;
+              }
+
               this.stageItem(
                 createTokenLimitErrorSystemMessage(),
                 thisGeneration,

@@ -16,6 +16,7 @@ import { runSinglePass } from "./cli-singlepass";
 import { AgentLoop } from "./utils/agent/agent-loop";
 import { authorizeCommand } from "./utils/agent/handle-exec-command";
 import { initLogger, log, isLoggingEnabled } from "./utils/agent/log";
+import { logUnexpectedError, redactForLog } from "./utils/agent/tool-error-log";
 import { PluginManager } from "./utils/agent/plugin-manager";
 import { ReviewDecision } from "./utils/agent/review";
 import { SkillManager } from "./utils/agent/skill-manager";
@@ -48,14 +49,31 @@ import { Readable } from "stream";
 // immediately. This must be run with DEBUG=1 for logging to work.
 initLogger();
 
-process.on("unhandledRejection", (reason) => {
+function formatUnexpectedError(reason: unknown): string {
+  const detail =
+    reason instanceof Error
+      ? `${reason.message}${(reason as any).code ? ` (${String((reason as any).code)})` : ""}`
+      : String(reason);
+  return redactForLog(detail).replace(/\s+/g, " ").slice(0, 300);
+}
+
+function reportUnexpectedError(source: string, reason: unknown): void {
+  logUnexpectedError(source, reason);
   if (isLoggingEnabled()) {
-    log(`[codex] Unhandled Rejection: ${reason}`);
+    log(`[codex] ${source}: ${reason}`);
   }
   // eslint-disable-next-line no-console
   console.error(
-    "\n⚠️  An unexpected error occurred. Please check the logs for details.",
+    `\n⚠️  An unexpected error occurred: ${formatUnexpectedError(reason)}\n   Details: ~/.local/open-codex/opencodex.error.log (run with DEBUG=1 for full logs)`,
   );
+}
+
+process.on("unhandledRejection", (reason) => {
+  reportUnexpectedError("Unhandled Rejection", reason);
+});
+
+process.on("uncaughtException", (error) => {
+  reportUnexpectedError("Uncaught Exception", error);
 });
 
 // Increase MaxListeners limit on process.stdout to prevent warnings when many
