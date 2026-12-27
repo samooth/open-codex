@@ -107,6 +107,11 @@ function sendJson(
   res.end(payload);
 }
 
+// OpenCode SDK clients often expect `{ data: ... }` while older consumers read top-level fields.
+function withData<T extends Record<string, unknown>>(obj: T): T & { data: T } {
+  return { data: obj, ...obj };
+}
+
 function readBody(
   req: http.IncomingMessage,
   maxBytes: number = 1024 * 1024,
@@ -519,11 +524,28 @@ async function createSession(
   // A request cannot point the agent at `/`, `~/.ssh`, another project, …
   // Unlike before, an escaping directory is a hard error instead of silently
   // falling back to the server's cwd (which hid misconfiguration).
-  const directory = opts?.directory
-    ? confinePath(workspaceRoot, String(opts.directory))
+  const dirInput =
+    opts?.directory ??
+    opts?.location?.directory ??
+    opts?.location?.path ??
+    undefined;
+  const directory = dirInput
+    ? confinePath(workspaceRoot, String(dirInput))
     : workspaceRoot;
-  const model = opts?.model ? String(opts.model) : baseConfig.model;
-  const provider = opts?.provider ? String(opts.provider) : baseConfig.provider;
+  const modelObj =
+    opts?.model && typeof opts.model === "object" ? opts.model : undefined;
+  const model =
+    typeof opts?.model === "string"
+      ? String(opts.model)
+      : modelObj?.id
+        ? String(modelObj.id)
+        : baseConfig.model;
+  const provider =
+    typeof opts?.provider === "string"
+      ? String(opts.provider)
+      : modelObj?.providerID
+        ? String(modelObj.providerID)
+        : baseConfig.provider;
   const agent = opts?.agent ? String(opts.agent) : undefined;
   // opencodegram and other clients label sessions by title; fall back to the
   // directory name when none is provided.
@@ -1171,16 +1193,35 @@ export function createServeServer(options: ServeOptions): http.Server {
       );
       let pathname = url.pathname;
       reqPath = pathname;
-      if (pathname === "/v1") {
+      const isApiPrefixed =
+        pathname === "/api" ||
+        pathname.startsWith("/api/") ||
+        pathname === "/api/v1" ||
+        pathname.startsWith("/api/v1/");
+      // Normalize OpenCode-compatible prefixes: /api, /v1, /api/v1
+      if (pathname === "/api" || pathname === "/v1" || pathname === "/api/v1") {
         pathname = "/";
+      } else if (pathname.startsWith("/api/v1/")) {
+        pathname = pathname.slice("/api/v1".length);
+      } else if (pathname.startsWith("/api/")) {
+        pathname = pathname.slice("/api".length);
       } else if (pathname.startsWith("/v1/")) {
-        pathname = pathname.slice(3);
+        pathname = pathname.slice("/v1".length);
       }
       const method = req.method ?? "GET";
       reqMethod = method;
 
-      // GET /events (global SSE stream across all sessions)
-      if (pathname === "/events" && method === "GET") {
+      // GET /info (OpenCode compat health/info)
+      if (pathname === "/info" && method === "GET") {
+        sendJson(res, 200, { name: "open-codex", serve: true });
+        return;
+      }
+
+      // GET /events (global SSE stream across all sessions) — also /event (OpenCode compat)
+      if (
+        (pathname === "/events" || pathname === "/event") &&
+        method === "GET"
+      ) {
         res.writeHead(200, {
           "Content-Type": "text/event-stream",
           "Cache-Control": "no-cache",
@@ -1219,6 +1260,28 @@ export function createServeServer(options: ServeOptions): http.Server {
         return;
       }
 
+      // GET /session/active (OpenCode compat)
+      if (pathname === "/session/active" && method === "GET") {
+        const data: Record<string, { type: string }> = {};
+        for (const sess of sessions.values()) {
+          if (!sess.archived)
+            data[sess.id] = { type: sess.running ? "running" : "idle" };
+        }
+        sendJson(res, 200, { data });
+        return;
+      }
+
+      // GET /session/status (compat alias)
+      if (pathname === "/session/status" && method === "GET") {
+        const list = Array.from(sessions.values()).map((s) => ({
+          id: s.id,
+          running: s.running,
+          archived: s.archived,
+        }));
+        sendJson(res, 200, { data: list });
+        return;
+      }
+
       // GET /session
       if (pathname === "/session" && method === "GET") {
         const includeArchived =
@@ -1228,15 +1291,27 @@ export function createServeServer(options: ServeOptions): http.Server {
           .filter((s) =>
             onlyArchived ? s.archived : includeArchived ? true : !s.archived,
           )
-          .map((s) => ({
-            id: s.id,
-            title: s.title,
-            directory: s.directory,
-            model: s.model,
-            running: s.running,
-            archived: s.archived,
-            createdAt: s.createdAt,
-          }));
+          .map((s) => {
+            const modelObj = {
+              id: s.model,
+              providerID: s.provider ?? currentProvider ?? "",
+              modelID: s.model,
+            };
+            return {
+              id: s.id,
+              title: s.title,
+              directory: s.directory,
+              location: { directory: s.directory },
+              model: isApiPrefixed ? modelObj : s.model,
+              modelInfo: modelObj,
+              modelID: s.model,
+              providerID: s.provider ?? currentProvider ?? "",
+              running: s.running,
+              archived: s.archived,
+              createdAt: s.createdAt,
+              time: { created: s.createdAt, updated: s.createdAt },
+            };
+          });
         sendJson(res, 200, list);
         return;
       }
@@ -1253,12 +1328,25 @@ export function createServeServer(options: ServeOptions): http.Server {
         }
         sessions.set(session.id, session);
         metrics.sessionsCreated += 1;
-        sendJson(res, 201, {
-          id: session.id,
-          title: session.title,
-          directory: session.directory,
-          model: session.model,
-        });
+        const modelObj = {
+          id: session.model,
+          providerID: session.provider ?? currentProvider ?? "",
+          modelID: session.model,
+        };
+        sendJson(
+          res,
+          201,
+          withData({
+            id: session.id,
+            title: session.title,
+            directory: session.directory,
+            location: { directory: session.directory },
+            model: isApiPrefixed ? modelObj : session.model,
+            modelInfo: modelObj,
+            modelID: session.model,
+            providerID: session.provider ?? currentProvider ?? "",
+          }),
+        );
         return;
       }
 
@@ -1306,12 +1394,84 @@ export function createServeServer(options: ServeOptions): http.Server {
         restored.items = Array.isArray(data.items) ? data.items : [];
         sessions.set(restored.id, restored);
         metrics.sessionsCreated += 1;
-        sendJson(res, 201, {
-          id: restored.id,
-          directory: restored.directory,
-          model: restored.model,
-        });
+        const restoredModelObj = {
+          id: restored.model,
+          providerID: restored.provider ?? currentProvider ?? "",
+          modelID: restored.model,
+        };
+        sendJson(
+          res,
+          201,
+          withData({
+            id: restored.id,
+            title: restored.title,
+            directory: restored.directory,
+            location: { directory: restored.directory },
+            model: isApiPrefixed ? restoredModelObj : restored.model,
+            modelInfo: restoredModelObj,
+            modelID: restored.model,
+            providerID: restored.provider ?? currentProvider ?? "",
+          }),
+        );
         return;
+      }
+
+      // OpenCode experimental MCP routes (minimal no-op compat)
+      {
+        const m = pathname.match(
+          /^\/experimental\/mcp\/([^/]+)\/(connect|disconnect)$/,
+        );
+        if (m && method === "POST") {
+          sendJson(res, 200, {
+            ok: true,
+            server: decodeURIComponent(m[1] ?? ""),
+            action: m[2],
+          });
+          return;
+        }
+        const m2 = pathname.match(/^\/experimental\/mcp\/([^/]+)$/);
+        if (m2 && (method === "PUT" || method === "DELETE")) {
+          sendJson(res, 200, {
+            ok: true,
+            server: decodeURIComponent(m2[1] ?? ""),
+          });
+          return;
+        }
+      }
+
+      // OpenCode experimental session routes
+      {
+        const m = pathname.match(/^\/experimental\/session\/([^/]+)\/skill$/);
+        if (m && method === "POST") {
+          const session = sessions.get(decodeURIComponent(m[1] ?? ""));
+          if (!session) {
+            sendJson(res, 404, { error: "session not found" });
+            return;
+          }
+          const body = await readBody(req);
+          const id = String(body?.id ?? body?.name ?? "");
+          emit(session, "session.skill.activated", { id, name: id });
+          sendJson(res, 200, { ok: true, id });
+          return;
+        }
+        if (pathname === "/experimental/session/stats" && method === "GET") {
+          // minimal stats
+          let prompts = 0;
+          for (const sess of sessions.values()) {
+            prompts += sess.items.filter((i: any) => i.role === "user").length;
+          }
+          sendJson(res, 200, {
+            data: {
+              sessions: sessions.size,
+              prompts,
+              steps: 0,
+              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0 } },
+              cost: 0,
+              tools: { totals: { calls: 0, succeeded: 0, failed: 0 } },
+            },
+          });
+          return;
+        }
       }
 
       // /session/:id...
@@ -1325,18 +1485,55 @@ export function createServeServer(options: ServeOptions): http.Server {
 
         // GET /session/:id
         if (sm.rest === "" && method === "GET") {
-          sendJson(res, 200, {
-            id: session.id,
+          const modelObj = {
+            id: session.model,
+            providerID: session.provider ?? currentProvider ?? "",
+            modelID: session.model,
+          };
+          sendJson(
+            res,
+            200,
+            withData({
+              id: session.id,
+              title: session.title,
+              directory: session.directory,
+              location: { directory: session.directory },
+              model: isApiPrefixed ? modelObj : session.model,
+              modelInfo: modelObj,
+              modelID: session.model,
+              providerID: session.provider ?? currentProvider ?? "",
+              provider: session.provider,
+              agent: session.agent ?? currentAgent,
+              approvalPolicy: session.approvalPolicy,
+              running: session.running,
+              createdAt: session.createdAt,
+              time: { created: session.createdAt, updated: session.createdAt },
+              items: session.items,
+            }),
+          );
+          return;
+        }
+
+        // PATCH /session/:id (OpenCode compat: update title/archived/metadata/permissions)
+        if (sm.rest === "" && method === "PATCH") {
+          const body = await readBody(req);
+          if (body?.title) session.title = String(body.title);
+          if (body?.archived !== undefined)
+            session.archived = Boolean(body.archived);
+          if (body?.agent) session.agent = String(body.agent);
+          emit(session, "session.updated", {
             title: session.title,
-            directory: session.directory,
-            model: session.model,
-            provider: session.provider,
-            agent: session.agent ?? currentAgent,
-            approvalPolicy: session.approvalPolicy,
-            running: session.running,
-            createdAt: session.createdAt,
-            items: session.items,
+            archived: session.archived,
           });
+          sendJson(
+            res,
+            200,
+            withData({
+              id: session.id,
+              title: session.title,
+              archived: session.archived,
+            }),
+          );
           return;
         }
 
@@ -1440,14 +1637,14 @@ export function createServeServer(options: ServeOptions): http.Server {
           if (wait) {
             try {
               await task;
-              sendJson(res, 200, { ok: true, id: session.id });
+              sendJson(res, 200, withData({ ok: true, id: session.id }));
             } catch (err) {
               sendJson(res, 500, { error: String(err) });
             }
             return;
           }
           task.catch(() => {});
-          sendJson(res, 202, { ok: true, id: session.id });
+          sendJson(res, 202, withData({ ok: true, id: session.id }));
           return;
         }
 
@@ -1491,12 +1688,16 @@ export function createServeServer(options: ServeOptions): http.Server {
           sessions.set(forked.id, forked);
           metrics.sessionsCreated += 1;
           emit(session, "session.forked", { id: forked.id });
-          sendJson(res, 201, {
-            id: forked.id,
-            title: forked.title,
-            directory: forked.directory,
-            model: forked.model,
-          });
+          sendJson(
+            res,
+            201,
+            withData({
+              id: forked.id,
+              title: forked.title,
+              directory: forked.directory,
+              model: forked.model,
+            }),
+          );
           return;
         }
 
@@ -1519,14 +1720,14 @@ export function createServeServer(options: ServeOptions): http.Server {
           if (wait) {
             try {
               await task;
-              sendJson(res, 200, { ok: true, id: session.id });
+              sendJson(res, 200, withData({ ok: true, id: session.id }));
             } catch (err) {
               sendJson(res, 500, { error: String(err) });
             }
             return;
           }
           task.catch(() => {});
-          sendJson(res, 202, { ok: true, id: session.id });
+          sendJson(res, 202, withData({ ok: true, id: session.id }));
           return;
         }
 
@@ -1557,14 +1758,120 @@ export function createServeServer(options: ServeOptions): http.Server {
           return;
         }
 
-        // GET /session/:id/forms
-        if (sm.rest === "/forms" && method === "GET") {
-          sendJson(
-            res,
-            200,
-            Array.from(session.pendingForms.keys()).map((id) => ({ id })),
-          );
+        // GET /session/:id/forms (and OpenCode compat /session/:id/form)
+        if ((sm.rest === "/forms" || sm.rest === "/form") && method === "GET") {
+          const forms = Array.from(session.pendingForms.keys()).map((id) => ({
+            id,
+            formID: id,
+          }));
+          // Keep old shape for /forms (array) while providing OpenCode {data} for /form.
+          if (sm.rest === "/forms") {
+            sendJson(res, 200, forms);
+          } else {
+            sendJson(res, 200, { data: forms, forms });
+          }
           return;
+        }
+
+        // POST /session/:id/form/:formID/reply (OpenCode compat)
+        {
+          const m = sm.rest.match(/^\/form\/([^/]+)\/reply$/);
+          if (m && method === "POST") {
+            const formId = decodeURIComponent(m[1] ?? "");
+            const body = await readBody(req);
+            const pending = session.pendingForms.get(formId);
+            if (!pending) {
+              sendJson(res, 404, { error: "form not found" });
+              return;
+            }
+            const answer = body?.answer ?? body?.value ?? body;
+            const value =
+              typeof answer === "string"
+                ? answer
+                : JSON.stringify(answer ?? "");
+            if (pending.timer) clearTimeout(pending.timer);
+            pending.resolve(value);
+            session.pendingForms.delete(formId);
+            for (const type of ["session.form.replied", "form.replied"])
+              emit(session, type, {
+                id: formId,
+                formID: formId,
+                value,
+                answer,
+              });
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+        }
+
+        // DELETE /session/:id/form/:formID (OpenCode compat cancel)
+        {
+          const m = sm.rest.match(/^\/form\/([^/]+)$/);
+          if (m && method === "DELETE") {
+            const formId = decodeURIComponent(m[1] ?? "");
+            const pending = session.pendingForms.get(formId);
+            if (!pending) {
+              sendJson(res, 404, { error: "form not found" });
+              return;
+            }
+            if (pending.timer) clearTimeout(pending.timer);
+            pending.resolve("");
+            session.pendingForms.delete(formId);
+            emit(session, "form.cancelled", { id: formId, formID: formId });
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+        }
+
+        // POST /session/:id/permission/:requestID/reply (OpenCode compat)
+        {
+          const m = sm.rest.match(/^\/permission\/([^/]+)\/reply$/);
+          if (m && method === "POST") {
+            const approvalId = decodeURIComponent(m[1] ?? "");
+            const body = await readBody(req);
+            const pending = session.pendingApprovals.get(approvalId);
+            if (!pending) {
+              sendJson(res, 404, { error: "approval not found" });
+              return;
+            }
+            const decision = String(
+              body?.decision ?? body?.reply ?? "reject",
+            ).toLowerCase();
+            let review = ReviewDecision.NO_CONTINUE;
+            if (
+              decision === "once" ||
+              decision === "yes" ||
+              decision === "allow" ||
+              decision === "approve" ||
+              decision === "approved"
+            )
+              review = ReviewDecision.YES;
+            else if (decision === "always") review = ReviewDecision.ALWAYS;
+            else if (decision === "no_exit" || decision === "no-exit")
+              review = ReviewDecision.NO_EXIT;
+            const message = body?.message ?? body?.reason;
+            if (pending.timer) clearTimeout(pending.timer);
+            pending.resolve({
+              review,
+              ...(message ? { customDenyMessage: String(message) } : {}),
+            });
+            session.pendingApprovals.delete(approvalId);
+            const payload = {
+              id: approvalId,
+              sessionID: session.id,
+              requestID: approvalId,
+              decision,
+              reply: decision,
+              ...(message ? { message: String(message) } : {}),
+            };
+            for (const type of [
+              "session.approval.resolved",
+              "permission.replied",
+            ])
+              emit(session, type, payload);
+            sendJson(res, 200, { ok: true });
+            return;
+          }
         }
 
         // GET /session/:id/skills
@@ -1593,6 +1900,16 @@ export function createServeServer(options: ServeOptions): http.Server {
           return;
         }
 
+        // POST /session/:id/skill (OpenCode compat)
+        if (sm.rest === "/skill" && method === "POST") {
+          const body = await readBody(req);
+          const id = String(body?.id ?? body?.name ?? "");
+          // No-op acknowledgement: skills are loaded server-side; clients call this to activate.
+          emit(session, "session.skill.activated", { id, name: id });
+          sendJson(res, 200, { ok: true, id });
+          return;
+        }
+
         // POST /session/:id/interrupt
         if (sm.rest === "/interrupt" && method === "POST") {
           // Release any pending approval first (default-deny) so the run can unwind.
@@ -1603,6 +1920,233 @@ export function createServeServer(options: ServeOptions): http.Server {
             // ignore
           }
           sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        // POST /session/:id/background (OpenCode compat; no-op for now)
+        if (sm.rest === "/background" && method === "POST") {
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        // POST /session/:id/command (OpenCode compat: run a named command as prompt)
+        if (sm.rest === "/command" && method === "POST") {
+          const body = await readBody(req);
+          const name = String(body?.name ?? "").trim();
+          const args = String(
+            body?.text ?? body?.arguments ?? body?.args ?? "",
+          ).trim();
+          const text = [name ? `/${name}` : "", args]
+            .filter(Boolean)
+            .join(" ")
+            .trim();
+          session.lastPrompt = { text, files: body?.files };
+          metrics.prompts += 1;
+          const task = enqueuePrompt(session, text, body?.files);
+          task.catch(() => {});
+          sendJson(res, 202, withData({ ok: true, id: session.id }));
+          return;
+        }
+
+        // GET /session/:id/context (OpenCode compat)
+        if (sm.rest === "/context" && method === "GET") {
+          const data = session.items.map((item: any, idx: number) => {
+            if (item?.role === "user") {
+              const text =
+                typeof item.content === "string"
+                  ? item.content
+                  : JSON.stringify(item.content ?? "");
+              return {
+                type: "user",
+                id: `ctx_${idx}`,
+                role: "user",
+                text,
+                content: item.content,
+              };
+            }
+            if (item?.role === "assistant") {
+              const content =
+                typeof item.content === "string"
+                  ? [{ type: "text", text: item.content }]
+                  : Array.isArray(item.content)
+                    ? item.content
+                    : [{ type: "text", text: String(item.content ?? "") }];
+              return {
+                type: "assistant",
+                id: `ctx_${idx}`,
+                role: "assistant",
+                content,
+                text:
+                  typeof item.content === "string" ? item.content : undefined,
+              };
+            }
+            if (item?.role === "tool") {
+              return {
+                type: "tool",
+                id: `ctx_${idx}`,
+                role: "tool",
+                name: item.name,
+                content: item.content,
+                tool_call_id: item.tool_call_id,
+              };
+            }
+            if (item?.role === "system") {
+              return {
+                type: "system",
+                id: `ctx_${idx}`,
+                role: "system",
+                content: item.content,
+              };
+            }
+            return { type: item?.role ?? "unknown", id: `ctx_${idx}`, ...item };
+          });
+          sendJson(res, 200, { data });
+          return;
+        }
+
+        // GET /session/:id/diff (OpenCode compat)
+        if (sm.rest === "/diff" && method === "GET") {
+          const r = spawnSync("git", ["diff", "--name-status"], {
+            encoding: "utf8",
+            cwd: session.directory,
+          });
+          const files = (r.stdout ?? "")
+            .split("\n")
+            .filter(Boolean)
+            .map((line: string) => {
+              const [status, ...rest] = line.split("\t");
+              const file = rest.join("\t");
+              return { file, status, additions: 0, deletions: 0, patch: "" };
+            });
+          // best-effort per-file patch (small)
+          for (const f of files.slice(0, 50)) {
+            const dr = spawnSync("git", ["diff", "--", f.file], {
+              encoding: "utf8",
+              cwd: session.directory,
+              maxBuffer: 512 * 1024,
+            });
+            f.patch = String(dr.stdout ?? "").slice(0, 8000);
+            const adds = (f.patch.match(/^\+/gm) || []).length;
+            const dels = (f.patch.match(/^-/gm) || []).length;
+            f.additions = adds;
+            f.deletions = dels;
+          }
+          sendJson(res, 200, { data: files });
+          return;
+        }
+
+        // GET /session/:id/message/:messageID (OpenCode compat)
+        {
+          const m = sm.rest.match(/^\/message\/([^/]+)$/);
+          if (m && method === "GET") {
+            const messageID = decodeURIComponent(m[1] ?? "");
+            const idx = Number(String(messageID).replace(/^msg_/, ""));
+            const item: any = Number.isFinite(idx)
+              ? session.items[idx]
+              : undefined;
+            if (!item) {
+              sendJson(res, 404, { error: "message not found" });
+              return;
+            }
+            const msg =
+              item.role === "assistant"
+                ? {
+                    id: messageID,
+                    type: "assistant",
+                    role: "assistant",
+                    sessionID: session.id,
+                    time: { created: session.createdAt + idx },
+                    agent: session.agent ?? "default",
+                    model: {
+                      id: session.model,
+                      providerID: session.provider ?? currentProvider ?? "",
+                    },
+                    content:
+                      typeof item.content === "string"
+                        ? [{ type: "text", text: item.content }]
+                        : (item.content ?? []),
+                  }
+                : item.role === "user"
+                  ? {
+                      id: messageID,
+                      type: "user",
+                      role: "user",
+                      sessionID: session.id,
+                      time: { created: session.createdAt + idx },
+                      text:
+                        typeof item.content === "string" ? item.content : "",
+                      content:
+                        typeof item.content === "string"
+                          ? [{ type: "text", text: item.content }]
+                          : item.content,
+                    }
+                  : {
+                      id: messageID,
+                      type: item.role ?? "unknown",
+                      role: item.role,
+                      sessionID: session.id,
+                      content: item.content,
+                    };
+            sendJson(res, 200, { data: msg });
+            return;
+          }
+        }
+
+        // GET /session/:id/message (OpenCode compat - minimal)
+        if (sm.rest === "/message" && method === "GET") {
+          const limit = Math.min(
+            200,
+            Math.max(1, Number(url.searchParams.get("limit") ?? 50)),
+          );
+          const order =
+            url.searchParams.get("order") === "desc" ? "desc" : "asc";
+          const mapped = session.items.map((item: any, idx: number) => {
+            if (item?.role === "assistant") {
+              const content =
+                typeof item.content === "string"
+                  ? [{ type: "text", text: item.content }]
+                  : Array.isArray(item.content)
+                    ? item.content
+                    : [];
+              return {
+                id: `msg_${idx}`,
+                type: "assistant",
+                role: "assistant",
+                sessionID: session.id,
+                time: { created: session.createdAt + idx },
+                agent: session.agent ?? "default",
+                model: {
+                  id: session.model,
+                  providerID: session.provider ?? currentProvider ?? "",
+                },
+                content,
+              };
+            }
+            if (item?.role === "user") {
+              const text = typeof item.content === "string" ? item.content : "";
+              return {
+                id: `msg_${idx}`,
+                type: "user",
+                role: "user",
+                sessionID: session.id,
+                time: { created: session.createdAt + idx },
+                text,
+                content:
+                  typeof item.content === "string"
+                    ? [{ type: "text", text }]
+                    : item.content,
+              };
+            }
+            return {
+              id: `msg_${idx}`,
+              type: item?.role ?? "unknown",
+              role: item?.role,
+              sessionID: session.id,
+              content: item?.content,
+            };
+          });
+          const ordered = order === "desc" ? [...mapped].reverse() : mapped;
+          sendJson(res, 200, { data: ordered.slice(0, limit) });
           return;
         }
 
@@ -2007,8 +2551,65 @@ export function createServeServer(options: ServeOptions): http.Server {
         return;
       }
 
+      // GET /model/default (OpenCode compat)
+      if (pathname === "/model/default" && method === "GET") {
+        sendJson(res, 200, {
+          data: {
+            id: currentModel,
+            providerID: currentProvider ?? "",
+            modelID: currentModel,
+            variant: currentVariant,
+          },
+          id: currentModel,
+          providerID: currentProvider ?? "",
+          modelID: currentModel,
+          variant: currentVariant,
+        });
+        return;
+      }
+
       // GET /model
       if (pathname === "/model" && method === "GET") {
+        const wantsList =
+          isApiPrefixed ||
+          url.searchParams.has("location") ||
+          url.searchParams.has("types") ||
+          url.searchParams.has("providerID");
+        if (wantsList) {
+          const provider =
+            url.searchParams.get("provider") ||
+            url.searchParams.get("providerID") ||
+            currentProvider;
+          const cfg: AppConfig = {
+            ...baseConfig,
+            provider: provider ?? baseConfig.provider,
+          };
+          try {
+            const models = await getAvailableModels(cfg);
+            const data = (models ?? []).map((m: any) => {
+              const id =
+                typeof m === "string"
+                  ? m
+                  : (m?.id ?? m?.modelID ?? m?.name ?? String(m));
+              return {
+                id,
+                modelID: id,
+                providerID: provider ?? currentProvider ?? "",
+                name: id,
+                ...(typeof m === "object" ? m : {}),
+              };
+            });
+            sendJson(res, 200, { data, provider, models: data });
+          } catch (err) {
+            sendJson(res, 200, {
+              data: [],
+              provider,
+              models: [],
+              error: String(err),
+            });
+          }
+          return;
+        }
         sendJson(res, 200, {
           model: currentModel,
           provider: currentProvider,
@@ -2026,9 +2627,27 @@ export function createServeServer(options: ServeOptions): http.Server {
         };
         try {
           const models = await getAvailableModels(cfg);
-          sendJson(res, 200, { provider, models });
+          const data = (models ?? []).map((m: any) => {
+            const id =
+              typeof m === "string"
+                ? m
+                : (m?.id ?? m?.modelID ?? m?.name ?? String(m));
+            return {
+              id,
+              modelID: id,
+              providerID: provider ?? currentProvider ?? "",
+              name: id,
+              ...(typeof m === "object" ? m : {}),
+            };
+          });
+          sendJson(res, 200, { data, provider, models: data });
         } catch (err) {
-          sendJson(res, 200, { provider, models: [], error: String(err) });
+          sendJson(res, 200, {
+            data: [],
+            provider,
+            models: [],
+            error: String(err),
+          });
         }
         return;
       }
@@ -2058,18 +2677,29 @@ export function createServeServer(options: ServeOptions): http.Server {
         return;
       }
 
-      // GET /commands
-      if (pathname === "/commands" && method === "GET") {
-        sendJson(res, 200, SERVE_COMMANDS);
+      // GET /command (OpenCode compat) or /commands
+      if (
+        (pathname === "/command" || pathname === "/commands") &&
+        method === "GET"
+      ) {
+        const data = SERVE_COMMANDS.map((c) => ({
+          ...c,
+          id: c.name.replace(/^\//, ""),
+        }));
+        sendJson(res, 200, isApiPrefixed ? { data } : data);
         return;
       }
 
-      // GET /skills (union across active sessions)
-      if (pathname === "/skills" && method === "GET") {
+      // GET /skill (OpenCode compat) or /skills (union across active sessions)
+      if (
+        (pathname === "/skill" || pathname === "/skills") &&
+        method === "GET"
+      ) {
         const merged = new Map<string, unknown>();
         for (const s of sessions.values()) {
           for (const skill of s.skillManager.getSkills()) {
             merged.set(skill.manifest.name, {
+              id: skill.manifest.name,
               name: skill.manifest.name,
               description: skill.manifest.description,
               version: skill.manifest.version,
@@ -2082,13 +2712,22 @@ export function createServeServer(options: ServeOptions): http.Server {
             });
           }
         }
-        sendJson(res, 200, Array.from(merged.values()));
+        const data = Array.from(merged.values());
+        sendJson(res, 200, isApiPrefixed ? { data } : data);
         return;
       }
 
       // GET /agent
       if (pathname === "/agent" && method === "GET") {
+        const agents = Array.from(knownAgents).map((name) => ({
+          id: name,
+          name,
+          description: "",
+          mode: "primary",
+          hidden: false,
+        }));
         sendJson(res, 200, {
+          data: agents,
           agent: currentAgent,
           agents: Array.from(knownAgents),
         });
@@ -2109,6 +2748,95 @@ export function createServeServer(options: ServeOptions): http.Server {
         return;
       }
 
+      // GET /project (OpenCode compat, minimal)
+      if (pathname === "/project" && method === "GET") {
+        const project = {
+          id: "default",
+          canonical: workspaceRoot,
+          directory: workspaceRoot,
+          name: path.basename(workspaceRoot),
+        };
+        sendJson(res, 200, { data: [project] });
+        return;
+      }
+
+      // GET /worktree (OpenCode compat)
+      if (pathname === "/worktree" && method === "GET") {
+        const r = runGit(workspaceRoot, ["worktree", "list", "--porcelain"]);
+        const worktrees = r.stdout
+          .split("\n\n")
+          .filter(Boolean)
+          .map((block) => {
+            const entry: Record<string, string> = {};
+            for (const line of block.split("\n")) {
+              const [key, ...rest] = line.split(" ");
+              if (key) {
+                entry[key] = rest.join(" ");
+              }
+            }
+            return {
+              directory: entry["worktree"],
+              path: entry["worktree"],
+              head: entry["HEAD"],
+              branch: entry["branch"],
+              bare: "bare" in entry,
+              detached: "detached" in entry,
+            };
+          });
+        sendJson(res, 200, { data: worktrees, worktrees });
+        return;
+      }
+
+      // POST /worktree (OpenCode compat create)
+      if (pathname === "/worktree" && method === "POST") {
+        const body = await readBody(req);
+        const name =
+          safeBranchName(String(body?.name ?? body?.branch ?? "")) ??
+          `wt-${Date.now()}`;
+        const target = confinePath(
+          workspaceRoot,
+          String(body?.directory ?? path.join(".worktrees", name)),
+        );
+        const args = body?.branch
+          ? ["worktree", "add", target, String(body.branch)]
+          : ["worktree", "add", "-b", name, target];
+        const r = runGit(workspaceRoot, args);
+        const payload = {
+          ok: r.status === 0,
+          directory: target,
+          path: target,
+          output: r.stdout,
+          error: r.stderr,
+        };
+        sendJson(res, r.status === 0 ? 200 : 400, {
+          data: payload,
+          ...payload,
+        });
+        return;
+      }
+
+      // DELETE /worktree (OpenCode compat remove)
+      if (pathname === "/worktree" && method === "DELETE") {
+        const body = await readBody(req);
+        if (!body?.directory && !body?.path) {
+          sendJson(res, 400, { error: "directory required" });
+          return;
+        }
+        const target = confinePath(
+          workspaceRoot,
+          String(body.directory ?? body.path),
+        );
+        const args = ["worktree", "remove", target];
+        if (body?.force) args.splice(2, 0, "--force");
+        const r = runGit(workspaceRoot, args);
+        sendJson(res, r.status === 0 ? 200 : 400, {
+          ok: r.status === 0,
+          output: r.stdout,
+          error: r.stderr,
+        });
+        return;
+      }
+
       // GET /mcp/servers
       if (pathname === "/mcp/servers" && method === "GET") {
         sendJson(res, 200, {
@@ -2117,10 +2845,24 @@ export function createServeServer(options: ServeOptions): http.Server {
         return;
       }
 
-      // GET /mcp (alias)
+      // GET /mcp (alias) / OpenCode compat
       if (pathname === "/mcp" && method === "GET") {
+        const configured = baseConfig.mcpServers ?? {};
+        const data = Object.keys(configured).map((name) => ({
+          name,
+          id: name,
+          status: "unknown",
+        }));
+        sendJson(res, 200, { data, servers: configured });
+        return;
+      }
+
+      // GET /mcp/resource (OpenCode compat)
+      if (pathname === "/mcp/resource" && method === "GET") {
         sendJson(res, 200, {
-          servers: baseConfig.mcpServers ?? {},
+          data: { resources: [], templates: [] },
+          resources: [],
+          templates: [],
         });
         return;
       }
@@ -2344,7 +3086,8 @@ export function createServeServer(options: ServeOptions): http.Server {
           encoding: "utf8",
           cwd: workspaceRoot,
         });
-        sendJson(res, 200, { status: r.stdout ?? "", error: r.stderr ?? "" });
+        const payload = { status: r.stdout ?? "", error: r.stderr ?? "" };
+        sendJson(res, 200, { data: payload, ...payload });
         return;
       }
 
@@ -2359,8 +3102,20 @@ export function createServeServer(options: ServeOptions): http.Server {
         return;
       }
 
-      // GET /vcs/branches
-      if (pathname === "/vcs/branches" && method === "GET") {
+      // GET /vcs (OpenCode compat)
+      if (pathname === "/vcs" && method === "GET") {
+        const r = runGit(workspaceRoot, ["status", "--porcelain"]);
+        sendJson(res, 200, {
+          data: { status: r.stdout ?? "", error: r.stderr ?? "" },
+        });
+        return;
+      }
+
+      // GET /vcs/branches (alias: /vcs/branch for OpenCode compat)
+      if (
+        (pathname === "/vcs/branches" || pathname === "/vcs/branch") &&
+        method === "GET"
+      ) {
         const local = runGit(workspaceRoot, [
           "branch",
           "--format=%(refname:short)",
@@ -2371,12 +3126,13 @@ export function createServeServer(options: ServeOptions): http.Server {
           "--format=%(refname:short)",
         ]);
         const current = runGit(workspaceRoot, ["branch", "--show-current"]);
-        sendJson(res, 200, {
+        const payload = {
           current: current.stdout.trim(),
           local: local.stdout.split("\n").filter(Boolean),
           remote: remote.stdout.split("\n").filter(Boolean),
           error: local.stderr || remote.stderr,
-        });
+        };
+        sendJson(res, 200, { data: payload, ...payload });
         return;
       }
 

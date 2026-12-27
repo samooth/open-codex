@@ -747,6 +747,132 @@ describe("serve mode", () => {
     expect(Array.isArray(res.data)).toBe(true);
   });
 
+  it("supports /api prefix and OpenCode compat routes", async () => {
+    const created = await request(
+      port,
+      "POST",
+      "/api/session",
+      {
+        location: { directory: process.cwd() },
+        title: "api-compat",
+        model: { id: "test-model", providerID: "test" },
+      },
+      "test-token",
+    );
+    expect(created.status).toBe(201);
+    expect(created.data.data.id).toBeTruthy();
+    const id = created.data.id;
+
+    const active = await request(
+      port,
+      "GET",
+      "/api/session/active",
+      undefined,
+      "test-token",
+    );
+    expect(active.status).toBe(200);
+    expect(active.data.data[id]).toBeTruthy();
+
+    const got = await request(
+      port,
+      "GET",
+      `/api/session/${id}`,
+      undefined,
+      "test-token",
+    );
+    expect(got.status).toBe(200);
+    expect(got.data.data.id).toBe(id);
+    expect(got.data.data.location.directory).toBeTruthy();
+
+    const ctx = await request(
+      port,
+      "GET",
+      `/api/session/${id}/context`,
+      undefined,
+      "test-token",
+    );
+    expect(ctx.status).toBe(200);
+    expect(Array.isArray(ctx.data.data)).toBe(true);
+
+    const diff = await request(
+      port,
+      "GET",
+      `/api/session/${id}/diff`,
+      undefined,
+      "test-token",
+    );
+    expect(diff.status).toBe(200);
+    expect(Array.isArray(diff.data.data)).toBe(true);
+
+    const cmds = await request(
+      port,
+      "GET",
+      "/api/command",
+      undefined,
+      "test-token",
+    );
+    expect(cmds.status).toBe(200);
+    expect(Array.isArray(cmds.data.data)).toBe(true);
+
+    const agents = await request(
+      port,
+      "GET",
+      "/api/agent",
+      undefined,
+      "test-token",
+    );
+    expect(agents.status).toBe(200);
+    expect(Array.isArray(agents.data.data)).toBe(true);
+
+    const skills = await request(
+      port,
+      "GET",
+      "/api/skill",
+      undefined,
+      "test-token",
+    );
+    expect(skills.status).toBe(200);
+    expect(Array.isArray(skills.data.data)).toBe(true);
+
+    const project = await request(
+      port,
+      "GET",
+      "/api/project",
+      undefined,
+      "test-token",
+    );
+    expect(project.status).toBe(200);
+    expect(Array.isArray(project.data.data)).toBe(true);
+
+    const worktrees = await request(
+      port,
+      "GET",
+      "/api/worktree",
+      undefined,
+      "test-token",
+    );
+    expect(worktrees.status).toBe(200);
+    expect(Array.isArray(worktrees.data.data)).toBe(true);
+
+    const info = await request(
+      port,
+      "GET",
+      "/api/info",
+      undefined,
+      "test-token",
+    );
+    expect(info.status).toBe(200);
+
+    const modelDefault = await request(
+      port,
+      "GET",
+      "/api/model/default",
+      undefined,
+      "test-token",
+    );
+    expect(modelDefault.status).toBe(200);
+  });
+
   it("sse replay with last-event-id", async () => {
     const created = await request(
       port,
